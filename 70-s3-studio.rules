@@ -1,0 +1,1 @@
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="054c", ATTRS{idProduct}=="09cc", ATTRS{product}=="S3 DualShock 3 Bridge", ATTRS{serial}=="DS3-BR-01", TAG+="uaccess"

@@ -1,0 +1,2 @@
+     0x800005 "S3 Studio": ("s3-studio.exe" "s3-studio.exe")  1080x710+4+30  +4+30
+PASS Windows x86_64 under Wine executable initialized on isolated Xvfb

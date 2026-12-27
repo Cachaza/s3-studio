@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="282" viewBox="0 0 1000 282" role="img" aria-labelledby="title description">
+  <title id="title">R2 with two game profiles</title>
+  <desc id="description">At 31 out of 255 the analog profile preserves the reading and the 12 percent hair trigger sends full pressure.</desc>
+  <rect width="1000" height="282" rx="16" fill="#101e2b"/>
+  <g font-family="Arial, sans-serif" fill="#f2f7fa">
+    <g font-size="23" font-weight="bold"><text x="48" y="54">R2 travel</text><text x="951" y="54" text-anchor="end">31 / 255</text></g>
+    <g stroke-width="18" stroke-linecap="round">
+      <path d="M263 46H795M263 139H795M263 220H795" stroke="#314d60"/>
+      <path d="M263 46H327.67" stroke="#b9cddd"/>
+      <path d="M263 139H327.67" stroke="#66b9ff"/>
+      <path d="M263 220H795" stroke="#51e0be"/>
+    </g>
+    <path d="M48 87H951" stroke="#415669"/>
+    <path d="M327 194V245" stroke="#efbc72" stroke-width="3"/>
+    <g font-weight="bold" font-size="23">
+      <text x="48" y="136">Standard</text><text x="48" y="217">Shooter</text>
+      <text x="951" y="147" text-anchor="end" fill="#66b9ff">31 / 255</text>
+      <text x="951" y="228" text-anchor="end" fill="#51e0be">255 / 255</text>
+    </g>
+    <g font-size="17" fill="#b5c6d4"><text x="48" y="161">Analog</text><text x="48" y="242">Hair trigger</text><text x="341" y="256" fill="#efbc72">12% threshold</text></g>
+  </g>
+</svg>

@@ -1,0 +1,186 @@
+use directories::ProjectDirs;
+use serde::{Deserialize, Serialize};
+use std::io::Write;
+use std::path::PathBuf;
+
+pub const BUTTONS: [&str; 17] = [
+    "Cross", "Circle", "Square", "Triangle", "L1", "R1", "L2", "R2", "Select", "Start", "L3", "R3",
+    "Up", "Right", "Down", "Left", "Disabled",
+];
+pub const CURVES: [&str; 3] = ["Linear", "Precision", "Quick"];
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Settings {
+    pub dead: [u8; 2],
+    pub anti: [u8; 2],
+    pub curve: [u8; 2],
+    pub hair: [u8; 2],
+    pub aim: u8,
+    pub gain: u8,
+    pub invert: bool,
+    pub strong: u8,
+    pub weak: bool,
+    pub map: [u8; 16],
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            dead: [0; 2],
+            anti: [0; 2],
+            curve: [0; 2],
+            hair: [0; 2],
+            aim: 0,
+            gain: 100,
+            invert: false,
+            strong: 100,
+            weak: true,
+            map: std::array::from_fn(|i| i as u8),
+        }
+    }
+}
+impl Settings {
+    pub fn packet(&self) -> [u8; 32] {
+        let mut b = [0; 32];
+        b[..14].copy_from_slice(&[
+            1,
+            self.dead[0],
+            self.dead[1],
+            self.anti[0],
+            self.anti[1],
+            self.curve[0],
+            self.curve[1],
+            self.hair[0],
+            self.hair[1],
+            self.aim,
+            self.gain,
+            self.invert as u8,
+            self.strong,
+            self.weak as u8,
+        ]);
+        b[14..30].copy_from_slice(&self.map);
+        b
+    }
+    pub fn decode(b: [u8; 32]) -> Option<Self> {
+        if b[0] != 1
+            || b[1..3].iter().any(|&v| v >= 100)
+            || b[3..5].iter().chain(&b[7..9]).any(|&v| v > 100)
+            || b[5] > 2
+            || b[6] > 2
+            || b[9] > 2
+            || b[10] > 200
+            || b[11] > 1
+            || b[12] > 100
+            || b[13] > 1
+            || b[14..30].iter().any(|&v| v > 16)
+            || b[30..] != [0, 0]
+        {
+            return None;
+        }
+        Some(Self {
+            dead: [b[1], b[2]],
+            anti: [b[3], b[4]],
+            curve: [b[5], b[6]],
+            hair: [b[7], b[8]],
+            aim: b[9],
+            gain: b[10],
+            invert: b[11] != 0,
+            strong: b[12],
+            weak: b[13] != 0,
+            map: b[14..30].try_into().ok()?,
+        })
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Profile {
+    pub name: String,
+    pub settings: Settings,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Library {
+    pub profiles: Vec<Profile>,
+    pub index: usize,
+}
+impl Default for Library {
+    fn default() -> Self {
+        // Editable starting points. Only Standard is active on a new receiver.
+        Self {
+            index: 0,
+            profiles: vec![
+                Profile {
+                    name: "Standard".into(),
+                    settings: Settings::default(),
+                },
+                Profile {
+                    name: "Shooter".into(),
+                    settings: Settings {
+                        dead: [8, 5],
+                        curve: [0, 1],
+                        hair: [12, 12],
+                        aim: 1,
+                        gain: 45,
+                        strong: 40,
+                        weak: false,
+                        ..Settings::default()
+                    },
+                },
+                Profile {
+                    name: "Racing".into(),
+                    settings: Settings {
+                        dead: [6, 6],
+                        curve: [1, 0],
+                        strong: 75,
+                        ..Settings::default()
+                    },
+                },
+            ],
+        }
+    }
+}
+impl Library {
+    pub fn path() -> Result<PathBuf, String> {
+        ProjectDirs::from("org", "S3Bridge", "S3 Studio")
+            .map(|p| p.config_dir().join("profiles.json"))
+            .ok_or("Cannot find profile directory".into())
+    }
+    pub fn load() -> Result<Self, String> {
+        let path = Self::path()?;
+        let data = match std::fs::read(path) {
+            Ok(d) => d,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(e.to_string()),
+        };
+        let lib: Self = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
+        if lib.index >= lib.profiles.len()
+            || lib.profiles.iter().any(|p| {
+                p.name.trim().is_empty() || Settings::decode(p.settings.packet()).is_none()
+            })
+        {
+            return Err("Invalid profile library".into());
+        }
+        Ok(lib)
+    }
+    pub fn save(&self) -> Result<(), String> {
+        let path = Self::path()?;
+        let dir = path.parent().unwrap();
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+        tmp.write_all(&serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        tmp.persist(path).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn presets() {
+        for p in Library::default().profiles {
+            assert_eq!(Settings::decode(p.settings.packet()), Some(p.settings));
+        }
+        let mut b = Settings::default().packet();
+        assert_eq!(&b[..14], &[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 100, 0, 100, 1]);
+        b[15] = 17;
+        assert!(Settings::decode(b).is_none());
+    }
+}
