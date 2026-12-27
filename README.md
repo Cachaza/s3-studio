@@ -1,34 +1,33 @@
 # S3 Studio
 
-**Set up gyro aiming, stick response and trigger travel on a wireless DualShock 3.** S3 Studio is a Rust app for the [ESP32-S3 receiver](https://github.com/Cachaza/esp32-s3-ds3-bridge). Apply a profile and close the app. The receiver runs it.
+**Make your DualShock 3 feel right for every game.** Set hair triggers for a shooter, keep full throttle control for racing and see what your sticks are doing in real time.
 
-I wanted to use the same pad for shooters and racing. In **Shooter** I can hold L2 and turn the pad to aim left and right. In **Racing** I get the full travel of both triggers back for braking and acceleration.
+[**Download S3 Studio**](https://github.com/Cachaza/s3-studio/releases/tag/v0.1.0) · [Build the ESP32-S3 receiver](https://github.com/Cachaza/esp32-s3-ds3-bridge/blob/main/docs/setup.md) · [Profile guide](docs/profiles.md)
 
-[Download v0.1.0](https://github.com/Cachaza/s3-studio/releases/tag/v0.1.0) · [Receiver setup](https://github.com/Cachaza/esp32-s3-ds3-bridge/blob/main/docs/setup.md) · [Game profiles](docs/profiles.md) · [USB protocol](docs/protocol.md)
+Studio saves your setup to the [wireless receiver](https://github.com/Cachaza/esp32-s3-ds3-bridge). Close the app and get back to your game. The board handles every input.
 
-> **You need the experimental S3 receiver.** Studio opens its USB HID interface. A wired DS3 won’t appear in the gamepad monitor. Use the receiver only in a controlled RF setup.
+[![S3 Studio showing the Shooter profile. A 12% squeeze of R2 produces 100% output.](docs/hair-trigger.png)](docs/hair-trigger.png)
 
-## Try gyro aiming
+*One light squeeze, one full press. Studio is replaying [a real wireless input](docs/results.log) where R2 reached 31 out of 255 and the receiver sent 255.*
 
-1. Plug in the paired receiver. Press **PS** on the wireless pad and leave it still for about three seconds while the gyro calibrates.
-2. Choose **Shooter → Motion → Hold L2** and click **Apply to receiver**. Switch to **Sticks** and scroll to **Right stick**.
-3. Leave the stick alone. Hold **L2** and rotate the pad as if it were lying flat on a table. The blue output dot moves while the ring showing the physical stick stays near the center. Release L2 to bring the pad back without moving the dot.
+## Pick a starting point
 
-The [gyro inside the DS3](https://github.com/nefarius/DsHidMini/blob/master/docs/MOTION.md) measures how fast you turn left or right. The receiver adds that movement to the right stick. You can still aim up and down with your thumb. If a game reads the gyro directly, turn off one of the two aiming methods to avoid moving the camera twice.
+| Profile | What you get |
+| --- | --- |
+| **Standard** | Original stick response, full trigger travel and rumble. |
+| **Shooter** | Hair triggers at 12%, finer control near the center of the right stick and lighter rumble. |
+| **Racing** | Finer steering near center and the full range of both triggers for throttle and braking. |
 
-**Shooter** starts at 45% sensitivity. You can adjust it, invert the direction or choose **Always**. To keep your current trigger and stick settings, change **Motion** in your own profile instead.
+Choose **New profile** to copy a preset and make it your own. Remap buttons, tune each stick independently and set rumble strength. The monitor shows held buttons, trigger pressure and battery level.
 
-In the [bench test](docs/results.log), the horizontal output reached 0 and 255 with L2 held and the stick inside its deadzone. I haven’t tuned it in a game yet.
+## Try it with your controller
 
-## One trigger, two profiles
+1. **Connect.** Plug in your [paired ESP32-S3 receiver](https://github.com/Cachaza/esp32-s3-ds3-bridge/blob/main/docs/setup.md) and press **PS** on the wireless pad. Studio needs the receiver. A DS3 plugged directly into the computer won’t appear in the monitor.
+2. **Try the triggers.** Select **Shooter → Triggers** and choose **Apply to receiver**. Slowly squeeze R2. Watch the output jump to 100% as you cross the threshold. Switch to **Racing** and apply again to see the two bars move together.
+3. **Check for drift.** Open **Sticks** and let go. The ring shows the physical stick. The blue dot shows what the game receives. If the dot wanders at rest, increase the deadzone a little, apply and check again.
+4. **Save your setup.** Apply your favorite profile. When you’re done playing, hold PS until the lights go out before unplugging the receiver. The board saves the active settings and your other profiles stay on the computer.
 
-At 31 out of 255, **Standard** sent the original R2 pressure. **Shooter** sent full pressure because I’d set its threshold to 12%.
-
-[![The same trigger squeeze in Standard and Shooter. At 31 out of 255, Standard passes 31 through and Shooter sent 255.](docs/trigger.svg)](docs/results.log)
-
-[Profiles](docs/profiles.md) also let you set deadzones, anti-deadzones and response curves for each stick, remap buttons and adjust rumble. The monitor shows the controller’s battery level in coarse steps.
-
-Switch profiles manually. **Apply to receiver** updates the board immediately. Hold PS until the lights go out before unplugging the receiver so it can save the active settings. Your other profiles stay on the computer.
+The Shooter preset also enables horizontal gyro aiming while you hold L2. Select **Motion → Off** and apply to keep the trigger and stick settings without motion input.
 
 ## Downloads and tests
 
@@ -37,6 +36,8 @@ Switch profiles manually. **Apply to receiver** updates the board immediately. H
 | [macOS · Apple Silicon](https://github.com/Cachaza/s3-studio/releases/download/v0.1.0/S3-Studio-macOS-arm64.zip) | Live wireless DS3 and Apple Game Controller together. Ad-hoc signed, no notarization. |
 | [Windows · x64](https://github.com/Cachaza/s3-studio/releases/download/v0.1.0/S3-Studio-Windows-x64.zip) | [Window opened under Wine](docs/windows.log). Unsigned. Native hardware testing pending. |
 | [Linux · x64](https://github.com/Cachaza/s3-studio/releases/download/v0.1.0/S3-Studio-Linux-x64.zip) | [Window opened on Debian under Xvfb](docs/linux.log). Physical USB testing pending. |
+
+[All v0.1.0 downloads](https://github.com/Cachaza/s3-studio/releases/tag/v0.1.0) · [Controller test results](docs/results.log)
 
 ## How it works
 
