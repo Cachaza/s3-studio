@@ -417,7 +417,7 @@ fn buttons(ui: &mut Ui, p: &mut Settings, s: &Snapshot) {
             });
         });
         if p.turbo_button==TurboButton::R2 {
-            if s.live() && !s.supports_r2 {
+            if s.live() && s.turbo_caps & 1 == 0 {
                 note(ui,"R2 requires receiver firmware v0.2.5 or later.");
             } else {
                 note(ui,"Turbo sends full R2 presses. Pause for normal trigger travel.");
@@ -425,8 +425,17 @@ fn buttons(ui: &mut Ui, p: &mut Settings, s: &Snapshot) {
         }
         if p.turbo_hz==0 {
             p.burst=0;
+            p.vary_timing=false;
         } else {
             choices(ui,"Behavior",&mut p.burst,&["Hold","3 taps","5 taps"]);
+            ui.checkbox(&mut p.vary_timing,"Vary timing");
+            if p.vary_timing {
+                if s.live() && s.turbo_caps & 2 == 0 {
+                    note(ui,"Vary timing requires receiver firmware v0.2.6 or later.");
+                } else {
+                    note(ui,"Gaps vary by up to 8% while keeping the same average rate.");
+                }
+            }
             if p.burst!=0 {
                 note(ui,"One tap starts a burst. Press PS to cancel.");
             }
@@ -609,7 +618,7 @@ mod tests {
                 },
             )
         };
-        for label in ["Off", "8 taps/s", "R1", "R2", "5 taps"] {
+        for label in ["Off", "8 taps/s", "R1", "R2", "5 taps", "Vary timing"] {
             frame(vec![]);
             let pos = frame(vec![])
                 .shapes
@@ -638,6 +647,7 @@ mod tests {
             Settings {
                 turbo_hz: 8,
                 turbo_button: TurboButton::R2,
+                vary_timing: true,
                 burst: 2,
                 ..Default::default()
             }

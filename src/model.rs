@@ -43,6 +43,8 @@ pub struct Settings {
     #[serde(default)]
     pub turbo_button: TurboButton,
     #[serde(default)]
+    pub vary_timing: bool,
+    #[serde(default)]
     pub burst: u8,
     #[serde(default)]
     pub adaptive: u8,
@@ -63,6 +65,7 @@ impl Default for Settings {
             weak: true,
             turbo_hz: 0,
             turbo_button: TurboButton::R1,
+            vary_timing: false,
             burst: 0,
             adaptive: 0,
             stabilization: [0; 2],
@@ -91,6 +94,7 @@ impl Settings {
         ]);
         b[14..30].copy_from_slice(&self.map);
         b[30] = self.turbo_hz
+            | (u8::from(self.vary_timing) << 6)
             | if self.turbo_button == TurboButton::R2 {
                 0x80
             } else {
@@ -122,10 +126,10 @@ impl Settings {
             || b[12] > 100
             || b[13] > 1
             || b[14..30].iter().any(|&v| v > 16)
-            || !TURBO_RATES.contains(&(b[30] & 0x7f))
+            || !TURBO_RATES.contains(&(b[30] & 0x3f))
             || b[31] & 3 == 3
             || b[31] & 12 == 12
-            || (b[30] & 0x7f == 0 && b[31] & 3 != 0)
+            || (b[30] & 0x3f == 0 && (b[31] & 3 != 0 || b[30] & 0x40 != 0))
         {
             return None;
         }
@@ -139,12 +143,13 @@ impl Settings {
             invert: b[11] != 0,
             strong: b[12],
             weak: b[13] != 0,
-            turbo_hz: b[30] & 0x7f,
+            turbo_hz: b[30] & 0x3f,
             turbo_button: if b[30] & 0x80 != 0 {
                 TurboButton::R2
             } else {
                 TurboButton::R1
             },
+            vary_timing: b[30] & 0x40 != 0,
             burst: b[31] & 3,
             adaptive: (b[31] >> 2) & 3,
             stabilization: [(b[31] >> 4) & 3, b[31] >> 6],
@@ -241,6 +246,7 @@ mod tests {
         for key in [
             "r1_hz",
             "turbo_button",
+            "vary_timing",
             "burst",
             "adaptive",
             "stabilization",
@@ -264,6 +270,27 @@ mod tests {
         b[30] = 0;
         b[31] = 1;
         assert!(Settings::decode(b).is_none());
+    }
+    #[test]
+    fn timing_and_trigger_flags_round_trip_only_with_valid_rates() {
+        let mut b = Settings::default().packet();
+        for flags in 0..=255 {
+            b[30] = flags;
+            let rate = flags & 0x3f;
+            let decoded = Settings::decode(b);
+            assert_eq!(
+                decoded.is_some(),
+                rate <= 10 && (rate != 0 || flags & 0x40 == 0)
+            );
+            if let Some(p) = decoded {
+                assert_eq!(p.vary_timing, flags & 0x40 != 0);
+                assert_eq!(p.packet(), b);
+                assert_eq!(
+                    serde_json::from_str::<Settings>(&serde_json::to_string(&p).unwrap()).unwrap(),
+                    p
+                );
+            }
+        }
     }
     #[test]
     fn options_round_trip_and_reject_invalid_imports() {

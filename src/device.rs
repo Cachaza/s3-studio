@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Default)]
 pub struct Snapshot {
     pub active: Option<Settings>,
-    pub supports_r2: bool,
+    pub turbo_caps: u8,
     pub data: [u8; 32],
     pub error: String,
     pub applying: bool,
@@ -15,8 +15,11 @@ pub struct Snapshot {
     pub delivery_request: Option<u8>,
     pub delivery_result: String,
 }
-pub fn compatible(settings: &Settings, data: &[u8; 32], supports_r2: bool) -> bool {
-    if settings.turbo_button == TurboButton::R2 && !supports_r2 {
+pub fn compatible(settings: &Settings, data: &[u8; 32], turbo_caps: u8) -> bool {
+    if settings.turbo_button == TurboButton::R2 && turbo_caps & 1 == 0 {
+        return false;
+    }
+    if settings.vary_timing && turbo_caps & 2 == 0 {
         return false;
     }
     let extended = settings.packet()[31] != 0 || !matches!(settings.turbo_hz, 0 | 5 | 8 | 10);
@@ -111,7 +114,7 @@ fn session(link: &Link) -> Result<(), String> {
     let Some(d) = open()? else { return Ok(()) };
     let mut active = current(&d)?;
     // D9 GET previously returned zero padding. Probe once per connection.
-    let supports_r2 = read(&d, 0xd9).is_ok_and(|b| b[2] & 1 != 0);
+    let turbo_caps = read(&d, 0xd9).map_or(0, |b| b[2]);
     let mut check = Instant::now();
     // Keep the indicator responsive even when the Studio window is minimized.
     #[cfg(target_os = "macos")]
@@ -130,7 +133,7 @@ fn session(link: &Link) -> Result<(), String> {
         }
         let request = link.lock().unwrap().request.take();
         if let Some(p) = request {
-            let result = if !compatible(&p, &data, supports_r2) {
+            let result = if !compatible(&p, &data, turbo_caps) {
                 Err("Update receiver firmware to use these settings.".into())
             } else if data[1] == 1 {
                 write(&d, p)
@@ -151,7 +154,7 @@ fn session(link: &Link) -> Result<(), String> {
         {
             let mut s = link.lock().unwrap();
             s.active = Some(active);
-            s.supports_r2 = supports_r2;
+            s.turbo_caps = turbo_caps;
             s.data = data;
             #[cfg(target_os = "macos")]
             overlay.update(&s, Instant::now());
@@ -220,22 +223,22 @@ mod tests {
             adaptive: 1,
             ..Default::default()
         };
-        assert!(compatible(&p, &s.data, s.supports_r2));
+        assert!(compatible(&p, &s.data, s.turbo_caps));
         s.data[31] = 7;
-        assert!(!compatible(&p, &s.data, s.supports_r2));
+        assert!(!compatible(&p, &s.data, s.turbo_caps));
         p.adaptive = 0;
         p.turbo_hz = 6;
-        assert!(!compatible(&p, &s.data, s.supports_r2));
+        assert!(!compatible(&p, &s.data, s.turbo_caps));
     }
     #[test]
     fn turbo_requires_receiver_support() {
         let mut data = [0; 32];
         let mut settings = Settings::default();
-        assert!(compatible(&settings, &data, false));
+        assert!(compatible(&settings, &data, 0));
         settings.turbo_hz = 8;
-        assert!(!compatible(&settings, &data, false));
+        assert!(!compatible(&settings, &data, 0));
         data[31] = 1;
-        assert!(compatible(&settings, &data, false));
+        assert!(compatible(&settings, &data, 0));
     }
     #[test]
     fn r2_requires_the_receiver_capability() {
@@ -246,8 +249,21 @@ mod tests {
             turbo_button: TurboButton::R2,
             ..Default::default()
         };
-        assert!(!compatible(&p, &data, false));
-        assert!(compatible(&p, &data, true));
+        assert!(!compatible(&p, &data, 0));
+        assert!(compatible(&p, &data, 1));
+        let varied = Settings {
+            vary_timing: true,
+            ..p
+        };
+        assert!(!compatible(&varied, &data, 1));
+        assert!(!compatible(&varied, &data, 2));
+        assert!(compatible(&varied, &data, 3));
+        let r1 = Settings {
+            turbo_button: TurboButton::R1,
+            ..varied
+        };
+        assert!(!compatible(&r1, &data, 0));
+        assert!(compatible(&r1, &data, 2));
     }
     #[test]
     fn usb_presence_alone_does_not_mean_connected() {
