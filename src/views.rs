@@ -263,6 +263,16 @@ fn sticks(ui: &mut Ui, p: &mut Settings, s: &Snapshot) {
                 "Minimum output after the deadzone. Raise to overcome a game's own threshold.",
             );
             choices(ui, "Response curve", &mut p.curve[i], &CURVES);
+            choices(
+                ui,
+                "Stabilization",
+                &mut p.stabilization[i],
+                &["Off", "1", "2", "3"],
+            );
+            note(
+                ui,
+                "Ignore jitter up to this many stick steps. Start at 1 for fine aim.",
+            );
         });
     });
     note(ui,"The ring shows the physical stick. The blue dot shows applied output. Curves preview your edits.");
@@ -361,6 +371,9 @@ fn rumble(ui: &mut Ui, p: &mut Settings) {
         );
         ui.checkbox(&mut p.weak, "Enable small motor");
         note(ui, "The small motor supports on and off only.");
+        ui.separator();
+        choices(ui, "Adaptive rumble", &mut p.adaptive, &["Off","Hold L1","Hold L2"]);
+        note(ui,"Choose your physical aim button. Holding it halves the large motor and mutes the small one.");
     });
 }
 fn buttons(ui: &mut Ui, p: &mut Settings, s: &Snapshot) {
@@ -376,16 +389,28 @@ fn buttons(ui: &mut Ui, p: &mut Settings, s: &Snapshot) {
                         format!("{hz} taps/s")
                     }
                 };
+                // Make all eleven rates reachable without scrolling at the minimum window height.
+                let row_height = ui.spacing().interact_size.y;
                 ComboBox::from_id_salt("r1_hz")
+                    .height(row_height * R1_RATES.len() as f32)
                     .width(148.)
                     .selected_text(rate(p.r1_hz))
                     .show_ui(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.;
                         for hz in R1_RATES {
                             ui.selectable_value(&mut p.r1_hz, hz, rate(hz));
                         }
                     });
             });
         });
+        if p.r1_hz==0 {
+            p.burst=0;
+        } else {
+            choices(ui,"R1 behavior",&mut p.burst,&["Hold","3 taps","5 taps"]);
+            if p.burst!=0 {
+                note(ui,"One tap starts a burst. Press PS to cancel.");
+            }
+        }
         if let Some((hz, on)) = s.turbo_state() {
             let state = if on { "Active" } else { "Paused" };
             ui.label(
@@ -398,7 +423,11 @@ fn buttons(ui: &mut Ui, p: &mut Settings, s: &Snapshot) {
             );
             note(
                 ui,
-                "Hold PS and tap R1 to pause or resume. LED 2 lights when Turbo is active.",
+                if s.data[31]&8!=0 {
+                    "Hold PS and tap Up or Down to change speed, or R1 to pause. LED 2 means active."
+                } else {
+                    "Hold PS and tap R1 to pause or resume. Update firmware for live speed changes."
+                },
             );
         } else if s.live() && s.data[31] & 2 == 0 && p.r1_hz != 0 {
             note(
@@ -408,7 +437,7 @@ fn buttons(ui: &mut Ui, p: &mut Settings, s: &Snapshot) {
         } else {
             note(
                 ui,
-                "Apply a rate to repeat while holding R1. Use only where allowed.",
+                "Choose a rate and apply to enable Turbo. Use only where allowed.",
             );
         }
     });
@@ -545,7 +574,7 @@ mod tests {
         found
     }
     #[test]
-    fn turbo_menu_only_changes_the_draft_rate() {
+    fn turbo_and_burst_only_change_the_draft() {
         let ctx = Context::default();
         theme(&ctx);
         let mut p = Settings::default();
@@ -562,7 +591,7 @@ mod tests {
                 },
             )
         };
-        for label in ["Off", "8 taps/s"] {
+        for label in ["Off", "8 taps/s", "5 taps"] {
             frame(vec![]);
             let pos = frame(vec![])
                 .shapes
@@ -590,6 +619,7 @@ mod tests {
             p,
             Settings {
                 r1_hz: 8,
+                burst: 2,
                 ..Default::default()
             }
         );

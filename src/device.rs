@@ -15,7 +15,8 @@ pub struct Snapshot {
     pub delivery_result: String,
 }
 pub fn compatible(settings: &Settings, data: &[u8; 32]) -> bool {
-    settings.r1_hz == 0 || data[31] & 1 != 0
+    let extended = settings.packet()[31] != 0 || !matches!(settings.r1_hz, 0 | 5 | 8 | 10);
+    (!extended || data[31] & 8 != 0) && (settings.r1_hz == 0 || data[31] & 1 != 0)
 }
 impl Snapshot {
     pub fn live(&self) -> bool {
@@ -23,7 +24,12 @@ impl Snapshot {
     }
     // Use the receiver's actual rate, even while editing a different draft.
     pub fn turbo_state(&self) -> Option<(u8, bool)> {
-        let hz = self.active?.r1_hz;
+        let saved = self.active?.r1_hz;
+        let hz = if self.data[31] & 8 != 0 {
+            self.data[31] >> 4
+        } else {
+            saved
+        };
         (self.live() && hz != 0 && self.data[31] & 2 != 0).then_some((hz, self.data[31] & 4 != 0))
     }
     pub fn delivery(&self) -> Option<u8> {
@@ -116,7 +122,7 @@ fn session(link: &Link) -> Result<(), String> {
         let request = link.lock().unwrap().request.take();
         if let Some(p) = request {
             let result = if !compatible(&p, &data) {
-                Err("Update the receiver for R1 Turbo.".into())
+                Err("Update receiver firmware to use these settings.".into())
             } else if data[1] == 1 {
                 write(&d, p)
             } else {
@@ -182,6 +188,32 @@ mod tests {
         s.data[1] = 1;
         s.active = Some(Settings::default());
         assert_eq!(s.turbo_state(), None);
+    }
+    #[test]
+    fn live_rate_can_differ_from_profile() {
+        let mut s = Snapshot {
+            active: Some(Settings {
+                r1_hz: 8,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        s.data[1] = 1;
+        s.data[31] = 0x7f;
+        assert_eq!(s.turbo_state(), Some((7, true)));
+        s.data[31] = 0x6b;
+        assert_eq!(s.turbo_state(), Some((6, false)));
+        assert_eq!(s.active.unwrap().r1_hz, 8);
+        let mut p = Settings {
+            adaptive: 1,
+            ..Default::default()
+        };
+        assert!(compatible(&p, &s.data));
+        s.data[31] = 7;
+        assert!(!compatible(&p, &s.data));
+        p.adaptive = 0;
+        p.r1_hz = 6;
+        assert!(!compatible(&p, &s.data));
     }
     #[test]
     fn turbo_requires_receiver_support() {

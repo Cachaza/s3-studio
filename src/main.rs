@@ -201,7 +201,10 @@ impl Studio {
     }
     fn footer(&mut self, ctx: &Context, s: &Snapshot) {
         let settings = self.lib.profiles[self.lib.index].settings;
-        let active = s.active == Some(settings) && s.live();
+        let active = s.active == Some(settings)
+            && s.live()
+            && s.turbo_state()
+                .is_none_or(|(hz, on)| on && hz == settings.r1_hz);
         let supported = device::compatible(&settings, &s.data);
         let pending = s.live() && s.data[4] == 1;
         TopBottomPanel::bottom("actions")
@@ -255,7 +258,7 @@ impl Studio {
                         } else if !s.error.is_empty() {
                             &s.error
                         } else if s.live() && !supported {
-                            "Update the receiver for R1 Turbo."
+                            "Update receiver firmware to use these settings."
                         } else if !s.message.is_empty() && s.message != "Applied and verified" {
                             &s.message
                         } else if pending {

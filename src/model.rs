@@ -7,7 +7,7 @@ pub const BUTTONS: [&str; 17] = [
     "Cross", "Circle", "Square", "Triangle", "L1", "R1", "L2", "R2", "Select", "Start", "L3", "R3",
     "Up", "Right", "Down", "Left", "Disabled",
 ];
-pub const R1_RATES: [u8; 4] = [0, 5, 8, 10];
+pub const R1_RATES: std::ops::RangeInclusive<u8> = 0..=10;
 pub const CURVES: [&str; 3] = ["Linear", "Precision", "Quick"];
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -24,6 +24,12 @@ pub struct Settings {
     pub map: [u8; 16],
     #[serde(default)]
     pub r1_hz: u8,
+    #[serde(default)]
+    pub burst: u8,
+    #[serde(default)]
+    pub adaptive: u8,
+    #[serde(default)]
+    pub stabilization: [u8; 2],
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -38,6 +44,9 @@ impl Default for Settings {
             strong: 100,
             weak: true,
             r1_hz: 0,
+            burst: 0,
+            adaptive: 0,
+            stabilization: [0; 2],
             map: std::array::from_fn(|i| i as u8),
         }
     }
@@ -63,6 +72,14 @@ impl Settings {
         ]);
         b[14..30].copy_from_slice(&self.map);
         b[30] = self.r1_hz;
+        // Reject out-of-range values from imported profiles before packing.
+        if self.burst > 2 || self.adaptive > 2 || self.stabilization.iter().any(|&v| v > 3) {
+            b[0] = 0;
+        }
+        b[31] = self.burst
+            | (self.adaptive << 2)
+            | (self.stabilization[0] << 4)
+            | (self.stabilization[1] << 6);
         b
     }
     pub fn decode(b: [u8; 32]) -> Option<Self> {
@@ -78,7 +95,9 @@ impl Settings {
             || b[13] > 1
             || b[14..30].iter().any(|&v| v > 16)
             || !R1_RATES.contains(&b[30])
-            || b[31] != 0
+            || b[31] & 3 == 3
+            || b[31] & 12 == 12
+            || (b[30] == 0 && b[31] & 3 != 0)
         {
             return None;
         }
@@ -93,6 +112,9 @@ impl Settings {
             strong: b[12],
             weak: b[13] != 0,
             r1_hz: b[30],
+            burst: b[31] & 3,
+            adaptive: (b[31] >> 2) & 3,
+            stabilization: [(b[31] >> 4) & 3, b[31] >> 6],
             map: b[14..30].try_into().ok()?,
         })
     }
@@ -183,7 +205,9 @@ mod tests {
     #[test]
     fn r1_repeat_round_trip_and_legacy_settings() {
         let mut old = serde_json::to_value(Settings::default()).unwrap();
-        old.as_object_mut().unwrap().remove("r1_hz");
+        for key in ["r1_hz", "burst", "adaptive", "stabilization"] {
+            old.as_object_mut().unwrap().remove(key);
+        }
         let mut p: Settings = serde_json::from_value(old).unwrap();
         assert_eq!(p.r1_hz, 0);
         for hz in R1_RATES {
@@ -196,11 +220,29 @@ mod tests {
             );
         }
         let mut b = p.packet();
-        b[30] = 9;
+        b[30] = 11;
         assert!(Settings::decode(b).is_none());
         b[30] = 0;
         b[31] = 1;
         assert!(Settings::decode(b).is_none());
+    }
+    #[test]
+    fn options_round_trip_and_reject_invalid_imports() {
+        let mut b = Settings::default().packet();
+        b[30] = 8;
+        for v in 0..=255 {
+            b[31] = v;
+            let decoded = Settings::decode(b);
+            assert_eq!(decoded.is_some(), v & 3 != 3 && v & 12 != 12);
+            if let Some(p) = decoded {
+                assert_eq!(p.packet(), b);
+            }
+        }
+        let invalid = Settings {
+            stabilization: [4, 0],
+            ..Default::default()
+        };
+        assert!(Settings::decode(invalid.packet()).is_none());
     }
     #[test]
     fn presets() {

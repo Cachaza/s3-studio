@@ -22,11 +22,9 @@ Choose **New profile** to copy a preset and make it your own. Remap buttons, tun
 
 ## Hold R1 to repeat a button
 
-**R1 Turbo is off by default** for every preset and existing profile. With Studio and [receiver firmware](https://github.com/Cachaza/esp32-s3-ds3-bridge/releases/latest) v0.2.1 or later, open **Buttons → R1 Turbo**, choose 5, 8 or 10 taps per second and select **Apply to receiver**. Hold R1 to repeat its mapped button and release it to stop. The receiver keeps your choice when you close Studio. Choose **Off** and apply again to restore normal input.
+**Change R1 speed while you play.** With [Studio](https://github.com/Cachaza/s3-studio/releases/latest) and [receiver firmware](https://github.com/Cachaza/esp32-s3-ds3-bridge/releases/latest) v0.2.3, choose **Buttons → R1 Turbo**, set 1–10 taps per second and apply. Hold **PS** and tap **Up** or **Down** on the D-pad to change speed by one step. Tap **R1** while holding **PS** to pause or resume. LED 2 lights when active. Reconnecting or applying a profile restores your saved rate.
 
-**Pause or resume mid-game.** With a rate applied and firmware v0.2.2 or later, hold **PS** and tap **R1**. LED 1 stays on for the connection. LED 2 lights when Turbo is active. Studio shows the live state under **Buttons**. The rate stays saved across sessions. Reconnecting or applying a profile clears a temporary pause.
-
-Use Turbo only where the game allows repeated inputs. The game controls how often an action can occur.
+**Try a different feel.** Repeat while holding R1 or choose a three- or five-tap burst. Press PS to cancel a burst. **Rumble** can soften vibration when you hold your aim button. **Sticks** can filter small movements independently on each stick. All four features work with Studio closed. New effects default to off. Use repeated inputs only where allowed.
 
 ## Try it with your controller
 
