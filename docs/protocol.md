@@ -10,9 +10,10 @@ Studio uses shared USB HID access on macOS. Only the matching bridge product is 
 | 9–11 | Aim 0 off, 1 hold L2, 2 always. Gain 0–200%. Invert 0 or 1 |
 | 12–13 | Large motor 0–100%, small motor 0 or 1 |
 | 14–29 | Destinations in order Cross, Circle, Square, Triangle, L1, R1, L2, R2, Select, Start, L3, R3, Up, Right, Down, Left. Zero-based. 16 disables |
-| 30–31 | Reserved, must be zero |
+| 30 | Physical R1 Turbo in taps per second. 0 off, 5, 8 or 10. Only send a nonzero value if D4 byte 31 bit 0 is set |
+| 31 | Reserved, must be zero |
 
-D4 is read-only. Bytes 0–4 are version, input freshness, raw battery, gyro calibrated and storage state (0 clean, 1 pending, 2 volatile, 3 invalid saved value). Bytes 5–13 and 14–22 carry physical and mapped pad states (LX, LY, RX, RY, L2, R2, hat and a 16-bit button mask). Bytes 23–24 hold signed yaw in sixteenths of a degree per second. Bytes 25–28 count mapped reports. Byte 29 is delivery mode (0 legacy, 1 Normal, 2 Beta). Byte 30 reports its storage state (0 saved, 1 pending disconnect, 2 volatile). Byte 31 is reserved.
+D4 is read-only. Bytes 0–4 are version, input freshness, raw battery, gyro calibrated and storage state (0 clean, 1 pending, 2 volatile, 3 invalid saved value). Bytes 5–13 and 14–22 carry physical and mapped pad states (LX, LY, RX, RY, L2, R2, hat and a 16-bit button mask). Bytes 23–24 hold signed yaw in sixteenths of a degree per second. Bytes 25–28 count mapped reports. Byte 29 is delivery mode (0 legacy, 1 Normal, 2 Beta). Byte 30 reports its storage state (0 saved, 1 pending disconnect, 2 volatile). Byte 31 is a capability mask. Bit 0 advertises R1 Turbo. Older receivers report zero. Repeat transitions update the mapped state without increasing the wireless report count.
 
 D9 reads and writes delivery mode. Byte 0 is version 1, byte 1 is 1 or 2 and all remaining bytes must be zero. Studio requires a live D4 with a supported mode and verifies each write via D4. The receiver saves mode separately from D3, after the radio session ends.
 

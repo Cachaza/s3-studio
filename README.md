@@ -20,6 +20,12 @@ Studio saves your setup to the [wireless receiver](https://github.com/Cachaza/es
 
 Choose **New profile** to copy a preset and make it your own. Remap buttons, tune each stick independently and set rumble strength. The monitor shows held buttons, trigger pressure and battery level.
 
+## Hold R1 to repeat a button
+
+**R1 Turbo is off by default** for every preset and existing profile. With Studio and [receiver firmware](https://github.com/Cachaza/esp32-s3-ds3-bridge/releases/latest) v0.2.1 or later, open **Buttons → R1 Turbo**, choose 5, 8 or 10 taps per second and select **Apply to receiver**. Hold R1 to repeat its mapped button and release it to stop. The receiver keeps your choice when you close Studio. Choose **Off** and apply again to restore normal input.
+
+Use Turbo only where the game allows repeated inputs. The game controls how often an action can occur.
+
 ## Try it with your controller
 
 First time here? [Install the receiver firmware and pair your DS3](docs/setup.md) with the new beta installer.

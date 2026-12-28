@@ -364,7 +364,37 @@ fn rumble(ui: &mut Ui, p: &mut Settings) {
     });
 }
 fn buttons(ui: &mut Ui, p: &mut Settings, s: &Snapshot) {
-    note(ui,"Choose the output for each physical control. PS stays available for connecting and powering off.");
+    card().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            title(ui, "R1 Turbo");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let rate = |hz: u8| {
+                    if hz == 0 {
+                        "Off".to_owned()
+                    } else {
+                        format!("{hz} taps/s")
+                    }
+                };
+                ComboBox::from_id_salt("r1_hz")
+                    .width(148.)
+                    .selected_text(rate(p.r1_hz))
+                    .show_ui(ui, |ui| {
+                        for hz in R1_RATES {
+                            ui.selectable_value(&mut p.r1_hz, hz, rate(hz));
+                        }
+                    });
+            });
+        });
+        note(
+            ui,
+            "Hold R1 to repeat its mapped button. Release to stop. Use only where allowed.",
+        );
+    });
+    note(
+        ui,
+        "Choose what each button sends. PS stays reserved for power and pairing.",
+    );
     pair(ui, |col, ui| {
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -493,6 +523,57 @@ mod tests {
         }
         found
     }
+    #[test]
+    fn turbo_menu_only_changes_the_draft_rate() {
+        let ctx = Context::default();
+        theme(&ctx);
+        let mut p = Settings::default();
+        let mut frame = |events| {
+            ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(812., 460.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    CentralPanel::default()
+                        .show(ctx, |ui| buttons(ui, &mut p, &Snapshot::default()));
+                },
+            )
+        };
+        for label in ["Off", "8 taps/s"] {
+            frame(vec![]);
+            let pos = frame(vec![])
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .expect("rate visible");
+            for pressed in [true, false] {
+                frame(vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ]);
+            }
+        }
+        assert_eq!(
+            p,
+            Settings {
+                r1_hz: 8,
+                ..Default::default()
+            }
+        );
+    }
+
     #[test]
     fn workspace_fits_without_page_scrolling() {
         let mut live = Snapshot {

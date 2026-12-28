@@ -14,6 +14,9 @@ pub struct Snapshot {
     pub delivery_request: Option<u8>,
     pub delivery_result: String,
 }
+pub fn compatible(settings: &Settings, data: &[u8; 32]) -> bool {
+    settings.r1_hz == 0 || data[31] & 1 != 0
+}
 impl Snapshot {
     pub fn live(&self) -> bool {
         self.active.is_some() && self.data[1] == 1
@@ -107,7 +110,9 @@ fn session(link: &Link) -> Result<(), String> {
         }
         let request = link.lock().unwrap().request.take();
         if let Some(p) = request {
-            let result = if data[1] == 1 {
+            let result = if !compatible(&p, &data) {
+                Err("Update the receiver for R1 Turbo.".into())
+            } else if data[1] == 1 {
                 write(&d, p)
             } else {
                 Err("Controller disconnected".into())
@@ -151,6 +156,16 @@ pub fn monitor() -> Link {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn turbo_requires_receiver_support() {
+        let mut data = [0; 32];
+        let mut settings = Settings::default();
+        assert!(compatible(&settings, &data));
+        settings.r1_hz = 8;
+        assert!(!compatible(&settings, &data));
+        data[31] = 1;
+        assert!(compatible(&settings, &data));
+    }
     #[test]
     fn usb_presence_alone_does_not_mean_connected() {
         let mut s = Snapshot {

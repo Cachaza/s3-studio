@@ -202,6 +202,7 @@ impl Studio {
     fn footer(&mut self, ctx: &Context, s: &Snapshot) {
         let settings = self.lib.profiles[self.lib.index].settings;
         let active = s.active == Some(settings) && s.live();
+        let supported = device::compatible(&settings, &s.data);
         let pending = s.live() && s.data[4] == 1;
         TopBottomPanel::bottom("actions")
             .frame(
@@ -233,7 +234,7 @@ impl Studio {
                         };
                         if ui
                             .add_enabled(
-                                s.live() && !s.applying && (!active || s.data[4] == 3),
+                                s.live() && supported && !s.applying && (!active || s.data[4] == 3),
                                 Button::new(txt(caption, 15., WHITE).strong())
                                     .fill(BLUE)
                                     .stroke(Stroke::NONE)
@@ -243,7 +244,7 @@ impl Studio {
                             .clicked()
                         {
                             let mut l = self.link.lock().unwrap();
-                            if l.live() {
+                            if l.live() && device::compatible(&settings, &l.data) {
                                 l.request = Some(settings);
                                 l.applying = true;
                                 l.message.clear();
@@ -253,6 +254,8 @@ impl Studio {
                             self.error.as_str()
                         } else if !s.error.is_empty() {
                             &s.error
+                        } else if s.live() && !supported {
+                            "Update the receiver for R1 Turbo."
                         } else if !s.message.is_empty() && s.message != "Applied and verified" {
                             &s.message
                         } else if pending {
