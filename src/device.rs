@@ -11,10 +11,15 @@ pub struct Snapshot {
     pub applying: bool,
     pub message: String,
     pub request: Option<Settings>,
+    pub delivery_request: Option<u8>,
+    pub delivery_result: String,
 }
 impl Snapshot {
     pub fn live(&self) -> bool {
         self.active.is_some() && self.data[1] == 1
+    }
+    pub fn delivery(&self) -> Option<u8> {
+        (self.live() && matches!(self.data[29], 1 | 2)).then_some(self.data[29])
     }
     pub fn battery(&self) -> &'static str {
         match self.data[2] {
@@ -75,12 +80,31 @@ fn open() -> Result<Option<HidDevice>, String> {
     }
     info.open_device(&api).map(Some).map_err(|e| e.to_string())
 }
+fn set_delivery(d: &HidDevice, mode: u8) -> Result<(), String> {
+    let mut packet = [0u8; 33];
+    packet[..3].copy_from_slice(&[0xd9, 1, mode]);
+    d.send_feature_report(&packet).map_err(|e| e.to_string())?;
+    if read(d, 0xd4)?[29] != mode {
+        return Err("Receiver did not confirm the change".into());
+    }
+    Ok(())
+}
 fn session(link: &Link) -> Result<(), String> {
     let Some(d) = open()? else { return Ok(()) };
     let mut active = current(&d)?;
     let mut check = Instant::now();
     loop {
-        let data = read(&d, 0xd4)?;
+        let mut data = read(&d, 0xd4)?;
+        let delivery = link.lock().unwrap().delivery_request.take();
+        if let Some(mode) = delivery {
+            let result = if data[1] == 1 && matches!(data[29], 1 | 2) && matches!(mode, 1 | 2) {
+                set_delivery(&d, mode)
+            } else {
+                Err("Reconnect the controller and check the receiver firmware.".into())
+            };
+            data = read(&d, 0xd4)?;
+            link.lock().unwrap().delivery_result = result.err().unwrap_or_default();
+        }
         let request = link.lock().unwrap().request.take();
         if let Some(p) = request {
             let result = if data[1] == 1 {

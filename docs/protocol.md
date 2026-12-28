@@ -1,6 +1,6 @@
 # USB HID interface version 1
 
-Studio uses shared USB HID access on macOS. No serial port or Bluetooth access is required. Only the matching bridge product is opened. Connecting a second matching bridge prevents automatic selection. Both feature payloads are 32 bytes, excluding their report IDs. Multibyte fields are little-endian. The firmware also accepts zero padding for the 60-byte maximum Windows HID feature payload.
+Studio uses shared USB HID access on macOS. Only the matching bridge product is opened for live editing. The separate installer uses native serial and a wired DS3. Connecting a second matching bridge prevents automatic selection. The D3, D4 and D9 feature payloads are 32 bytes, excluding their report IDs. Multibyte fields are little-endian. The firmware also accepts zero padding for the 60-byte maximum Windows HID feature payload.
 
 | D3 read/write offset | Meaning |
 | --- | --- |
@@ -12,6 +12,8 @@ Studio uses shared USB HID access on macOS. No serial port or Bluetooth access i
 | 14–29 | Destinations in order Cross, Circle, Square, Triangle, L1, R1, L2, R2, Select, Start, L3, R3, Up, Right, Down, Left. Zero-based. 16 disables |
 | 30–31 | Reserved, must be zero |
 
-D4 is read-only. Bytes 0–4 are version, input freshness, raw battery, gyro calibrated and storage state (0 clean, 1 pending, 2 volatile, 3 invalid saved value). Bytes 5–13 and 14–22 carry physical and mapped pad states (LX, LY, RX, RY, L2, R2, hat and a 16-bit button mask). Bytes 23–24 hold signed yaw in sixteenths of a degree per second. Bytes 25–28 count mapped reports. The remainder is reserved.
+D4 is read-only. Bytes 0–4 are version, input freshness, raw battery, gyro calibrated and storage state (0 clean, 1 pending, 2 volatile, 3 invalid saved value). Bytes 5–13 and 14–22 carry physical and mapped pad states (LX, LY, RX, RY, L2, R2, hat and a 16-bit button mask). Bytes 23–24 hold signed yaw in sixteenths of a degree per second. Bytes 25–28 count mapped reports. Byte 29 is delivery mode (0 legacy, 1 Normal, 2 Beta). Byte 30 reports its storage state (0 saved, 1 pending disconnect, 2 volatile). Byte 31 is reserved.
+
+D9 reads and writes delivery mode. Byte 0 is version 1, byte 1 is 1 or 2 and all remaining bytes must be zero. Studio requires a live D4 with a supported mode and verifies each write via D4. The receiver saves mode separately from D3, after the radio session ends.
 
 Status polling follows the measured 22 ms wireless interval. The UI repaints at about 30 Hz when connected and checks for devices twice a second while idle. Settings are reread every second so external changes are visible. A 300 ms debounce coalesces local file writes during editing. These UI intervals are estimates independent of the receiver's game input loop.

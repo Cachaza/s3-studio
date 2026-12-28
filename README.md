@@ -2,7 +2,7 @@
 
 **Make your DualShock 3 feel right for every game.** Set hair triggers for a shooter, keep full throttle control for racing and see what your sticks are doing in real time.
 
-[**Download S3 Studio**](https://github.com/Cachaza/s3-studio/releases/tag/v0.1.0) · [Build the ESP32-S3 receiver](https://github.com/Cachaza/esp32-s3-ds3-bridge/blob/main/docs/setup.md) · [Profile guide](docs/profiles.md)
+[**Download S3 Studio**](https://github.com/Cachaza/s3-studio/releases/latest) · [Build the ESP32-S3 receiver](https://github.com/Cachaza/esp32-s3-ds3-bridge/blob/main/docs/setup.md) · [Profile guide](docs/profiles.md)
 
 Studio saves your setup to the [wireless receiver](https://github.com/Cachaza/esp32-s3-ds3-bridge). Close the app and get back to your game. The board handles every input.
 
@@ -22,6 +22,8 @@ Choose **New profile** to copy a preset and make it your own. Remap buttons, tun
 
 ## Try it with your controller
 
+First time here? [Install the receiver firmware and pair your DS3](docs/setup.md) with the new beta installer.
+
 1. **Connect.** Plug in your [paired ESP32-S3 receiver](https://github.com/Cachaza/esp32-s3-ds3-bridge/blob/main/docs/setup.md) and press **PS** on the wireless pad. Studio needs the receiver. A DS3 plugged directly into the computer won’t appear in the monitor.
 2. **Try the triggers.** Select **Shooter → Triggers** and choose **Apply to receiver**. Slowly squeeze R2. Watch the output jump to 100% as you cross the threshold. Switch to **Racing** and apply again to see the two bars move together.
 3. **Check for drift.** Open **Sticks** and let go. The ring shows the physical stick. The blue dot shows what the game receives. If the dot wanders at rest, increase the deadzone a little, apply and check again.
@@ -31,13 +33,13 @@ The Shooter preset also enables horizontal gyro aiming while you hold L2. Select
 
 ## Downloads and tests
 
-| Download | Test |
+| Download | Earlier hardware and app tests (v0.1.0) |
 | --- | --- |
-| [macOS · Apple Silicon](https://github.com/Cachaza/s3-studio/releases/download/v0.1.0/S3-Studio-macOS-arm64.zip) | Live wireless DS3 and Apple Game Controller together. Ad-hoc signed, no notarization. |
-| [Windows · x64](https://github.com/Cachaza/s3-studio/releases/download/v0.1.0/S3-Studio-Windows-x64.zip) | [Window opened under Wine](docs/windows.log). Unsigned. Native hardware testing pending. |
-| [Linux · x64](https://github.com/Cachaza/s3-studio/releases/download/v0.1.0/S3-Studio-Linux-x64.zip) | [Window opened on Debian under Xvfb](docs/linux.log). Physical USB testing pending. |
+| [macOS · Apple Silicon](https://github.com/Cachaza/s3-studio/releases/latest/download/S3-Studio-macOS-arm64.zip) | Live wireless DS3 and Apple Game Controller together. Ad-hoc signed, no notarization. |
+| [Windows · x64](https://github.com/Cachaza/s3-studio/releases/latest/download/S3-Studio-Windows-x64.zip) | [Window opened under Wine](docs/windows.log). Unsigned. Native hardware testing pending. |
+| [Linux · x64](https://github.com/Cachaza/s3-studio/releases/latest/download/S3-Studio-Linux-x64.zip) | [Window opened on Debian under Xvfb](docs/linux.log). Physical USB testing pending. |
 
-[All v0.1.0 downloads](https://github.com/Cachaza/s3-studio/releases/tag/v0.1.0) · [Controller test results](docs/results.log)
+[All downloads](https://github.com/Cachaza/s3-studio/releases/latest) · [Controller test results](docs/results.log)
 
 ## How it works
 
@@ -48,6 +50,12 @@ The monitor samples status roughly every 22 ms. The board sends game inputs dire
 ## Who made the radio work possible
 
 [h0m3us3r’s original demo](https://www.reddit.com/r/esp32/comments/1wq37xz/got_raw_iq_streaming_out_of_an_esp32s3_at_80_mss/) showed how to get raw radio samples out of the ESP32-S3. [ESPARGOS](https://espargos.net/espsdr/) credits them with the first public disclosure on the S3 and independently developed ESP-SDR. The receiver uses [yu1745’s software Bluetooth implementation](https://github.com/yu1745/esp32s3-classic-bt), built on [NoModem](https://github.com/jonathanmuller/NoModem). [DsHidMini’s motion research](https://github.com/nefarius/DsHidMini/blob/master/docs/MOTION.md) helped me read the controller’s factory calibration.
+
+## Update your receiver
+
+Open [Receiver setup](docs/setup.md) to see the latest compatible DualShock 3 firmware on GitHub. Connect both devices by USB and choose **Check devices**. Studio verifies the download and waits for you to confirm **Install and pair**. After pairing, press PS to play. You can switch input timing from Normal to Beta without reinstalling.
+
+The installer is in beta and still needs a physical test on each platform. The earlier v0.1.0 app only edits profiles. Download the new app once to get firmware updates.
 
 ## Build
 

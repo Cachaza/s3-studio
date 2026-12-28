@@ -1,0 +1,54 @@
+# Set up a receiver with Studio
+
+Download [S3 Studio v0.2.0 or later](https://github.com/Cachaza/s3-studio/releases/latest). The USB installer is in beta. The installer has passed software tests with simulated devices and images. A physical install and pairing through Studio still need testing on all three platforms.
+
+The experimental radio link is unencrypted and unauthenticated. The firmware uses Sony USB identifiers for compatibility. Keep your board and controller backups private.
+
+## Install and pair
+
+1. Close the game and other copies of Studio. Hold PS until the pad goes dark. This returns the receiver’s shared USB port to serial mode.
+2. Connect one ESP32-S3 through its **native USB data port**. Disconnect other native ESP boards. Connect one DualShock 3 directly to the computer with a USB data cable.
+3. Open **Receiver setup** and check the version from GitHub. Choose **Check devices** to identify both devices and verify the download without writing to USB. Check the displayed port and the ends of the board and controller addresses.
+4. Confirm the replacement and choose **Install and pair**. Leave both cables connected. Studio saves a full local backup, verifies the written segments, checks that the receiver loaded the correct binding, then saves the previous controller host if it needs changing and verifies the new one.
+5. After success unplug only the controller. Press PS and leave it still for about three seconds for gyro calibration.
+
+The installer needs a fully erased S3 or a recognized DS3 receiver with the same partition layout, at least 2 MiB of flash and a native USB serial number matching the chip. Factory demo firmware, UART adapters, secure boot and encrypted flash are unsupported. Studio won't erase another project for you. The flash target uses DIO at 80 MHz. The original bench board had 16 MiB. On Linux, setup needs serial and wired HID permissions in addition to gamepad access. Native Windows DS3 feature report support and driver compatibility remain unverified.
+
+### Linux permissions
+
+Review the included [udev rules](../70-s3-studio.rules). The two optional setup rules grant the active desktop user access to wired DualShock 3 pads and native Espressif USB serial devices with those IDs, including other attached boards. On a system using systemd-logind, install the file from the extracted download, then unplug and reconnect both devices.
+
+```sh
+sudo install -m 0644 70-s3-studio.rules /etc/udev/rules.d/70-s3-studio.rules
+sudo udevadm control --reload-rules
+```
+
+## Compare timings in the same game
+
+With the wireless pad connected, open **Receiver setup → Input timing**. Choose **Normal** for complete reports or **Beta** to forward sticks, buttons and triggers with the first validated fragment. The second fragment still supplies motion and battery. Beta follows the early delivery used by v0.1.0. Normal is the default when the receiver has no saved mode.
+
+Studio reads back the active mode. The switch leaves your game profile alone. Power down the controller before unplugging the board so it can save the choice. Older receiver firmware leaves these controls disabled. Switching modes does not roll back the whole firmware.
+
+## Recovery
+
+Backups are grouped by the board’s native USB serial under the following folders.
+
+* macOS — `~/Library/Application Support/org.S3Bridge.S3-Studio/Backups`
+* Windows — `%LOCALAPPDATA%\S3Bridge\S3 Studio\data\Backups`
+* Linux — `$XDG_DATA_HOME/s3studio/Backups`, usually `~/.local/share/s3studio/Backups`
+
+Keep the entire folder, including any `installing.json`. Backups can contain private device data. If a cable comes loose, reconnect the same board and wired pad and retry with the same firmware version. Recovery needs internet access. Use the version menu if a newer release has appeared. If the board no longer starts, hold BOOT, tap RESET and release BOOT to enter the ROM loader. If flashing verifies but Studio cannot confirm startup, release BOOT, tap RESET and try setup again. A retry checks the original backup, board, planned bytes and untouched sectors. If it refuses, stop and inspect the backup. A single factory slot cannot guarantee uninterrupted operation during a power failure.
+
+To restore a controller host, use the matching firmware checkout and its [helper environment](https://github.com/Cachaza/esp32-s3-ds3-bridge/blob/main/docs/setup.md). In that checkout with just the matching pad wired, run `.venv/bin/python tools/pair.py restore "/full/path/to/peer-host.host"` using the actual filename. The helper checks the controller and file contents and verifies the write. A controller already paired to this receiver produces no new host backup. Keep the one from its original pairing.
+
+For a supervised full board restore, choose the original pre-install `board-<sha256>.bin`, not a later failed attempt. Verify its SHA-256 against its filename and its size against the flash capacity. Check the base MAC from `esptool --chip esp32s3 -p "$DS3_PORT" read-mac` matches the folder name without separators. Never use another board’s image. A full restore replaces all current settings. With that same native serial port and the verified absolute path in `$BACKUP`, run `esptool --chip esp32s3 -p "$DS3_PORT" write-flash 0 "$BACKUP"`, then `esptool --chip esp32s3 -p "$DS3_PORT" verify-flash 0 "$BACKUP"`. Restoring a blank backup leaves the board blank.
+
+## Where updates come from
+
+Opening **Receiver setup** checks the [firmware releases](https://github.com/Cachaza/esp32-s3-ds3-bridge/releases) over HTTPS. **Check GitHub** refreshes the list. Studio selects the highest compatible numeric version from the latest page of public releases. It skips drafts, prereleases and other controller families. No account is needed. The request sends no board identifiers, calibration or profiles. You can edit profiles and switch input timing offline.
+
+Studio checks each file’s size and SHA-256 against GitHub’s release metadata, checks the ESP32-S3 image headers, exact partition layout and app version, then holds those bytes until you confirm or cancel. This trusts the GitHub repository and its maintainers. It does not independently verify a publisher signature. A failed check stops setup. Updating firmware still needs the wired controller and your confirmation. Studio itself is updated separately.
+
+## Test a release from source
+
+Run `cargo test --locked` for offline tests. To include real-image recovery tests, copy the three release binaries into `firmware/` and rename `ds3bridge-studio-v1.bin` to `ds3bridge.bin`. These files are test fixtures only. Run `cargo test --locked public_release -- --ignored --nocapture` to verify the newest public release against GitHub and any local fixtures without accessing USB.

@@ -2,6 +2,7 @@
 mod device;
 mod model;
 mod pad;
+mod setup;
 mod views;
 use device::{Link, Snapshot};
 use eframe::egui::*;
@@ -18,6 +19,7 @@ enum Dialog {
     Import,
 }
 struct Studio {
+    setup: setup::Setup,
     link: Link,
     lib: Library,
     tab: usize,
@@ -38,6 +40,7 @@ impl Studio {
             ),
         };
         Self {
+            setup: setup::Setup::default(),
             link: device::monitor(),
             lib,
             tab: 0,
@@ -64,6 +67,9 @@ impl Studio {
             )
             .show(ctx, |ui| {
                 ui.set_width(180.);
+                if self.setup.busy() {
+                    ui.disable();
+                }
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(42., 40.), Sense::hover());
                     logo(ui.painter(), r.center());
@@ -83,7 +89,7 @@ impl Studio {
                                 vec2(ui.available_width(), 43.),
                                 Sense::click(),
                             );
-                            let on = i == self.lib.index;
+                            let on = i == self.lib.index && !self.setup.visible;
                             if on || resp.hovered() {
                                 ui.painter().rect_filled(
                                     r,
@@ -117,6 +123,7 @@ impl Studio {
                                 .on_hover_cursor(CursorIcon::PointingHand)
                                 .clicked()
                             {
+                                self.setup.visible = false;
                                 self.lib.index = i;
                             }
                         }
@@ -133,8 +140,25 @@ impl Studio {
                     )
                     .clicked()
                 {
+                    self.setup.visible = false;
                     self.name.clear();
                     self.dialog = Some(Dialog::New);
+                }
+                ui.add_space(14.);
+                if ui
+                    .add(
+                        Button::new(txt("Receiver setup", 15., WHITE).strong())
+                            .fill(if self.setup.visible {
+                                BLUE
+                            } else {
+                                Color32::from_rgb(44, 56, 78)
+                            })
+                            .corner_radius(8)
+                            .min_size(vec2(180., 40.)),
+                    )
+                    .clicked()
+                {
+                    self.setup.open();
                 }
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                     ui.spacing_mut().item_spacing.y = 9.;
@@ -304,7 +328,23 @@ impl eframe::App for Studio {
         let old = self.lib.clone();
         let s = &snapshot;
         ctx.request_repaint_after(Duration::from_millis(if s.live() { 33 } else { 200 }));
+        #[cfg(target_os = "macos")]
+        if !self.setup.busy() && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Q)) {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+        if self.setup.busy() && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        }
         self.sidebar(ctx, s);
+        if self.setup.busy() {
+            self.setup.visible = true;
+            self.dialog = None;
+        }
+        if self.setup.visible {
+            self.persist();
+            self.setup.show(ctx, s, &self.link);
+            return;
+        }
         self.footer(ctx, s);
         CentralPanel::default()
             .frame(
@@ -406,6 +446,13 @@ impl eframe::App for Studio {
 }
 fn main() -> eframe::Result {
     let opts = eframe::NativeOptions {
+        // AppKit's default Quit menu bypasses winit CloseRequested.
+        // Handle Command-Q here so it honors the same installation guard.
+        #[cfg(target_os = "macos")]
+        event_loop_builder: Some(Box::new(|builder| {
+            use winit::platform::macos::EventLoopBuilderExtMacOS;
+            builder.with_default_menu(false);
+        })),
         viewport: ViewportBuilder::default()
             .with_inner_size([1080., 710.])
             .with_min_inner_size([980., 590.]),

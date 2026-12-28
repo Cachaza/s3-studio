@@ -1,1 +1,5 @@
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="054c", ATTRS{idProduct}=="09cc", ATTRS{product}=="S3 DualShock 3 Bridge", ATTRS{serial}=="DS3-BR-01", TAG+="uaccess"
+# Optional for Receiver setup. These IDs also cover other native Espressif
+# serial devices and wired DS3 pads. Grant access only to the local seat.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="054c", ATTRS{idProduct}=="0268", TAG+="uaccess"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="303a", ATTRS{idProduct}=="1001", TAG+="uaccess"
