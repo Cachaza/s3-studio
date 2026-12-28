@@ -24,6 +24,8 @@ Choose **New profile** to copy a preset and make it your own. Remap buttons, tun
 
 **Change R1 speed while you play.** With [Studio](https://github.com/Cachaza/s3-studio/releases/latest) and [receiver firmware](https://github.com/Cachaza/esp32-s3-ds3-bridge/releases/latest) v0.2.3, choose **Buttons → R1 Turbo**, set 1–10 taps per second and apply. Hold **PS** and tap **Up** or **Down** on the D-pad to change speed by one step. Tap **R1** while holding **PS** to pause or resume. LED 2 lights when active. Reconnecting or applying a profile restores your saved rate.
 
+**See your speed mid-game.** Leave Studio v0.2.4 running on your Mac to see a brief, click-through rate display when you change speed, pause or resume. To check without changing anything, use receiver v0.2.4 and hold **PS** for half a second, then release. Add the numbers next to the lit LEDs to get the rate. Lights 1, 3 and 4 mean 8 Hz. The LEDs work on any host with Studio closed.
+
 **Try a different feel.** Repeat while holding R1 or choose a three- or five-tap burst. Press PS to cancel a burst. **Rumble** can soften vibration when you hold your aim button. **Sticks** can filter small movements independently on each stick. All four features work with Studio closed. New effects default to off. Use repeated inputs only where allowed.
 
 ## Try it with your controller

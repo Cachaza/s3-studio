@@ -1,6 +1,8 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod device;
 mod model;
+#[cfg(target_os = "macos")]
+mod overlay;
 mod pad;
 mod setup;
 mod views;
@@ -457,7 +459,10 @@ fn main() -> eframe::Result {
         #[cfg(target_os = "macos")]
         event_loop_builder: Some(Box::new(|builder| {
             use winit::platform::macos::EventLoopBuilderExtMacOS;
-            builder.with_default_menu(false);
+            // Let macOS honor background launches while a game has focus.
+            builder
+                .with_default_menu(false)
+                .with_activate_ignoring_other_apps(false);
         })),
         viewport: ViewportBuilder::default()
             .with_inner_size([1080., 710.])

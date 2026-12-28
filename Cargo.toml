@@ -1,6 +1,6 @@
 [package]
 name = "s3-studio"
-version = "0.2.3"
+version = "0.2.4"
 license = "AGPL-3.0-or-later"
 edition = "2021"
 
@@ -22,3 +22,7 @@ semver = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 winit = { version = "0.30", default-features = false }
+dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSGeometry", "NSString"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSBox", "NSColor", "NSControl", "NSEvent", "NSFont", "NSGraphics", "NSPanel", "NSResponder", "NSScreen", "NSTextField", "NSView", "NSWindow"] }

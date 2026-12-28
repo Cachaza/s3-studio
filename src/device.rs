@@ -107,6 +107,9 @@ fn session(link: &Link) -> Result<(), String> {
     let Some(d) = open()? else { return Ok(()) };
     let mut active = current(&d)?;
     let mut check = Instant::now();
+    // Keep the indicator responsive even when the Studio window is minimized.
+    #[cfg(target_os = "macos")]
+    let mut overlay = crate::overlay::Indicator::default();
     loop {
         let mut data = read(&d, 0xd4)?;
         let delivery = link.lock().unwrap().delivery_request.take();
@@ -143,6 +146,8 @@ fn session(link: &Link) -> Result<(), String> {
             let mut s = link.lock().unwrap();
             s.active = Some(active);
             s.data = data;
+            #[cfg(target_os = "macos")]
+            overlay.update(&s, Instant::now());
             s.error.clear();
         }
         // One status snapshot per wireless report, independent of UI rendering.
