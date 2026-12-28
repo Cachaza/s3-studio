@@ -1,6 +1,6 @@
 //! A click-through Turbo readout. The HID worker only schedules transitions.
 //! All AppKit objects stay on the main thread.
-use crate::device::Snapshot;
+use crate::{device::Snapshot, model::TurboButton};
 use dispatch2::DispatchQueue;
 use objc2::{rc::Retained, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::*;
@@ -15,6 +15,7 @@ const DISPLAY: Duration = Duration::from_millis(2500);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Rate {
+    button: TurboButton,
     hz: u8,
     active: bool,
 }
@@ -38,11 +39,16 @@ impl Indicator {
             self.ps_down = false;
             return None;
         };
-        let rate = Rate { hz, active };
+        let button = s.active?.turbo_button;
+        let rate = Rate { button, hz, active };
+        let trigger = match button {
+            TurboButton::R1 => s.data[12] & 32 != 0,
+            TurboButton::R2 => s.data[12] & 128 != 0 || s.data[10] != 0,
+        };
         let ps = s.data[13] & 16 != 0;
         let chord = ps && matches!(s.data[11], 0 | 4);
         let mut show = self.last != Some(rate) || (chord && !self.adjusting);
-        if !ps || self.last.is_none() || chord || s.data[12] & 32 != 0 {
+        if !ps || self.last.is_none() || chord || trigger {
             // Ignore wake and existing shortcuts until PS is released.
             self.held = None;
         } else if !self.ps_down {
@@ -116,7 +122,11 @@ fn panel(mtm: MainThreadMarker, rate: Rate) -> Option<Retained<NSPanel>> {
         .or_else(|| NSScreen::mainScreen(mtm))?;
     let visible = screen.visibleFrame();
     let state = if rate.active { "Turbo" } else { "Paused" };
-    let text = NSString::from_str(&format!("R1   ·   {state}     {} Hz", rate.hz));
+    let text = NSString::from_str(&format!(
+        "{}   ·   {state}     {} Hz",
+        rate.button.label(),
+        rate.hz
+    ));
     let label = NSTextField::labelWithString(&text, mtm);
     // The original 18 pt badge at the right edge was missed on a 5120x1440
     // display. Center it above the game, sizing to height rather than width.
@@ -182,7 +192,7 @@ mod tests {
     fn connected() -> Snapshot {
         let mut s = Snapshot {
             active: Some(Settings {
-                r1_hz: 8,
+                turbo_hz: 8,
                 ..Default::default()
             }),
             ..Default::default()
@@ -198,6 +208,7 @@ mod tests {
         let mut indicator = Indicator::default();
         let mut s = connected();
         let active = Rate {
+            button: TurboButton::R1,
             hz: 8,
             active: true,
         };
@@ -207,6 +218,7 @@ mod tests {
         assert_eq!(
             indicator.sample(&s, t + DISPLAY),
             Some(Rate {
+                button: TurboButton::R1,
                 hz: 7,
                 active: true
             })
@@ -215,6 +227,7 @@ mod tests {
         assert_eq!(
             indicator.sample(&s, t + DISPLAY + HOLD),
             Some(Rate {
+                button: TurboButton::R1,
                 hz: 7,
                 active: false
             })
@@ -224,6 +237,22 @@ mod tests {
         assert_eq!(indicator.sample(&s, t + 2 * DISPLAY), Some(active));
         s.data[1] = 0;
         assert_eq!(indicator.sample(&s, t + 2 * DISPLAY), None);
+    }
+    #[test]
+    fn overlay_follows_live_selection_at_the_same_rate() {
+        let t = Instant::now();
+        let mut indicator = Indicator::default();
+        let mut s = connected();
+        assert_eq!(indicator.sample(&s, t).unwrap().button, TurboButton::R1);
+        s.active.as_mut().unwrap().turbo_button = TurboButton::R2;
+        assert_eq!(
+            indicator.sample(&s, t + DISPLAY).unwrap().button,
+            TurboButton::R2
+        );
+        s.data[13] = 16;
+        s.data[10] = 80;
+        assert!(indicator.sample(&s, t + 2 * DISPLAY).is_none());
+        assert!(indicator.sample(&s, t + 2 * DISPLAY + HOLD).is_none());
     }
     #[test]
     fn wake_short_tap_hold_and_limit() {

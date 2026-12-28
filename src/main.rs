@@ -206,8 +206,8 @@ impl Studio {
         let active = s.active == Some(settings)
             && s.live()
             && s.turbo_state()
-                .is_none_or(|(hz, on)| on && hz == settings.r1_hz);
-        let supported = device::compatible(&settings, &s.data);
+                .is_none_or(|(hz, on)| on && hz == settings.turbo_hz);
+        let supported = device::compatible(&settings, &s.data, s.supports_r2);
         let pending = s.live() && s.data[4] == 1;
         TopBottomPanel::bottom("actions")
             .frame(
@@ -249,7 +249,7 @@ impl Studio {
                             .clicked()
                         {
                             let mut l = self.link.lock().unwrap();
-                            if l.live() && device::compatible(&settings, &l.data) {
+                            if l.live() && device::compatible(&settings, &l.data, l.supports_r2) {
                                 l.request = Some(settings);
                                 l.applying = true;
                                 l.message.clear();

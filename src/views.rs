@@ -380,7 +380,7 @@ fn buttons(ui: &mut Ui, p: &mut Settings, s: &Snapshot) {
     card().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            title(ui, "R1 Turbo");
+            title(ui, "Turbo");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let rate = |hz: u8| {
                     if hz == 0 {
@@ -391,45 +391,63 @@ fn buttons(ui: &mut Ui, p: &mut Settings, s: &Snapshot) {
                 };
                 // Make all eleven rates reachable without scrolling at the minimum window height.
                 let row_height = ui.spacing().interact_size.y;
-                ComboBox::from_id_salt("r1_hz")
-                    .height(row_height * R1_RATES.len() as f32)
+                ComboBox::from_id_salt("turbo_hz")
+                    .height(row_height * TURBO_RATES.len() as f32)
                     .width(148.)
-                    .selected_text(rate(p.r1_hz))
+                    .selected_text(rate(p.turbo_hz))
                     .show_ui(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 0.;
-                        for hz in R1_RATES {
-                            ui.selectable_value(&mut p.r1_hz, hz, rate(hz));
+                        for hz in TURBO_RATES {
+                            ui.selectable_value(&mut p.turbo_hz, hz, rate(hz));
                         }
                     });
             });
         });
-        if p.r1_hz==0 {
+        ui.horizontal(|ui|{
+            ui.label("Trigger button");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ComboBox::from_id_salt("turbo_button")
+                    .width(148.)
+                    .selected_text(p.turbo_button.label())
+                    .show_ui(ui,|ui|{
+                        for button in [TurboButton::R1,TurboButton::R2] {
+                            ui.selectable_value(&mut p.turbo_button,button,button.label());
+                        }
+                    });
+            });
+        });
+        if p.turbo_button==TurboButton::R2 {
+            if s.live() && !s.supports_r2 {
+                note(ui,"R2 requires receiver firmware v0.2.5 or later.");
+            } else {
+                note(ui,"Turbo sends full R2 presses. Pause for normal trigger travel.");
+            }
+        }
+        if p.turbo_hz==0 {
             p.burst=0;
         } else {
-            choices(ui,"R1 behavior",&mut p.burst,&["Hold","3 taps","5 taps"]);
+            choices(ui,"Behavior",&mut p.burst,&["Hold","3 taps","5 taps"]);
             if p.burst!=0 {
                 note(ui,"One tap starts a burst. Press PS to cancel.");
             }
         }
         if let Some((hz, on)) = s.turbo_state() {
+            let trigger=s.active.unwrap().turbo_button.label();
             let state = if on { "Active" } else { "Paused" };
             ui.label(
                 txt(
-                    format!("Receiver  ·  {state}  ·  {hz} taps/s"),
+                    format!("{trigger}  ·  {state}  ·  {hz} taps/s"),
                     15.,
                     if on { BLUE } else { INK },
                 )
                 .strong(),
             );
-            note(
-                ui,
-                if s.data[31]&8!=0 {
-                    "Hold PS and tap Up or Down to change speed, or R1 to pause. LED 2 means active."
-                } else {
-                    "Hold PS and tap R1 to pause or resume. Update firmware for live speed changes."
-                },
-            );
-        } else if s.live() && s.data[31] & 2 == 0 && p.r1_hz != 0 {
+            if s.data[31]&8!=0 {
+                note(ui,&format!("PS + {trigger} pauses or resumes. PS + Up or Down changes speed. LED 2 means active."));
+            } else {
+                note(ui,"Hold PS and tap R1 to pause or resume. Update firmware for live speed changes.");
+            }
+        } else if s.live() && s.data[31] & 2 == 0 && p.turbo_hz != 0 {
             note(
                 ui,
                 "Hold R1 to repeat. Update the receiver to v0.2.2 for the PS + R1 shortcut.",
@@ -591,7 +609,7 @@ mod tests {
                 },
             )
         };
-        for label in ["Off", "8 taps/s", "5 taps"] {
+        for label in ["Off", "8 taps/s", "R1", "R2", "5 taps"] {
             frame(vec![]);
             let pos = frame(vec![])
                 .shapes
@@ -618,7 +636,8 @@ mod tests {
         assert_eq!(
             p,
             Settings {
-                r1_hz: 8,
+                turbo_hz: 8,
+                turbo_button: TurboButton::R2,
                 burst: 2,
                 ..Default::default()
             }

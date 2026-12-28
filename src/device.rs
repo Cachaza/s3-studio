@@ -1,4 +1,4 @@
-use crate::model::Settings;
+use crate::model::{Settings, TurboButton};
 use hidapi::{HidApi, HidDevice};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Default)]
 pub struct Snapshot {
     pub active: Option<Settings>,
+    pub supports_r2: bool,
     pub data: [u8; 32],
     pub error: String,
     pub applying: bool,
@@ -14,9 +15,12 @@ pub struct Snapshot {
     pub delivery_request: Option<u8>,
     pub delivery_result: String,
 }
-pub fn compatible(settings: &Settings, data: &[u8; 32]) -> bool {
-    let extended = settings.packet()[31] != 0 || !matches!(settings.r1_hz, 0 | 5 | 8 | 10);
-    (!extended || data[31] & 8 != 0) && (settings.r1_hz == 0 || data[31] & 1 != 0)
+pub fn compatible(settings: &Settings, data: &[u8; 32], supports_r2: bool) -> bool {
+    if settings.turbo_button == TurboButton::R2 && !supports_r2 {
+        return false;
+    }
+    let extended = settings.packet()[31] != 0 || !matches!(settings.turbo_hz, 0 | 5 | 8 | 10);
+    (!extended || data[31] & 8 != 0) && (settings.turbo_hz == 0 || data[31] & 1 != 0)
 }
 impl Snapshot {
     pub fn live(&self) -> bool {
@@ -24,7 +28,7 @@ impl Snapshot {
     }
     // Use the receiver's actual rate, even while editing a different draft.
     pub fn turbo_state(&self) -> Option<(u8, bool)> {
-        let saved = self.active?.r1_hz;
+        let saved = self.active?.turbo_hz;
         let hz = if self.data[31] & 8 != 0 {
             self.data[31] >> 4
         } else {
@@ -106,6 +110,8 @@ fn set_delivery(d: &HidDevice, mode: u8) -> Result<(), String> {
 fn session(link: &Link) -> Result<(), String> {
     let Some(d) = open()? else { return Ok(()) };
     let mut active = current(&d)?;
+    // D9 GET previously returned zero padding. Probe once per connection.
+    let supports_r2 = read(&d, 0xd9).is_ok_and(|b| b[2] & 1 != 0);
     let mut check = Instant::now();
     // Keep the indicator responsive even when the Studio window is minimized.
     #[cfg(target_os = "macos")]
@@ -124,7 +130,7 @@ fn session(link: &Link) -> Result<(), String> {
         }
         let request = link.lock().unwrap().request.take();
         if let Some(p) = request {
-            let result = if !compatible(&p, &data) {
+            let result = if !compatible(&p, &data, supports_r2) {
                 Err("Update receiver firmware to use these settings.".into())
             } else if data[1] == 1 {
                 write(&d, p)
@@ -145,6 +151,7 @@ fn session(link: &Link) -> Result<(), String> {
         {
             let mut s = link.lock().unwrap();
             s.active = Some(active);
+            s.supports_r2 = supports_r2;
             s.data = data;
             #[cfg(target_os = "macos")]
             overlay.update(&s, Instant::now());
@@ -176,7 +183,7 @@ mod tests {
     fn live_shortcut_state_is_separate_from_saved_rate() {
         let mut s = Snapshot {
             active: Some(Settings {
-                r1_hz: 5,
+                turbo_hz: 5,
                 ..Default::default()
             }),
             ..Default::default()
@@ -198,7 +205,7 @@ mod tests {
     fn live_rate_can_differ_from_profile() {
         let mut s = Snapshot {
             active: Some(Settings {
-                r1_hz: 8,
+                turbo_hz: 8,
                 ..Default::default()
             }),
             ..Default::default()
@@ -208,27 +215,39 @@ mod tests {
         assert_eq!(s.turbo_state(), Some((7, true)));
         s.data[31] = 0x6b;
         assert_eq!(s.turbo_state(), Some((6, false)));
-        assert_eq!(s.active.unwrap().r1_hz, 8);
+        assert_eq!(s.active.unwrap().turbo_hz, 8);
         let mut p = Settings {
             adaptive: 1,
             ..Default::default()
         };
-        assert!(compatible(&p, &s.data));
+        assert!(compatible(&p, &s.data, s.supports_r2));
         s.data[31] = 7;
-        assert!(!compatible(&p, &s.data));
+        assert!(!compatible(&p, &s.data, s.supports_r2));
         p.adaptive = 0;
-        p.r1_hz = 6;
-        assert!(!compatible(&p, &s.data));
+        p.turbo_hz = 6;
+        assert!(!compatible(&p, &s.data, s.supports_r2));
     }
     #[test]
     fn turbo_requires_receiver_support() {
         let mut data = [0; 32];
         let mut settings = Settings::default();
-        assert!(compatible(&settings, &data));
-        settings.r1_hz = 8;
-        assert!(!compatible(&settings, &data));
+        assert!(compatible(&settings, &data, false));
+        settings.turbo_hz = 8;
+        assert!(!compatible(&settings, &data, false));
         data[31] = 1;
-        assert!(compatible(&settings, &data));
+        assert!(compatible(&settings, &data, false));
+    }
+    #[test]
+    fn r2_requires_the_receiver_capability() {
+        let mut data = [0; 32];
+        data[31] = 0x8f;
+        let p = Settings {
+            turbo_hz: 8,
+            turbo_button: TurboButton::R2,
+            ..Default::default()
+        };
+        assert!(!compatible(&p, &data, false));
+        assert!(compatible(&p, &data, true));
     }
     #[test]
     fn usb_presence_alone_does_not_mean_connected() {

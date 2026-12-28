@@ -7,8 +7,23 @@ pub const BUTTONS: [&str; 17] = [
     "Cross", "Circle", "Square", "Triangle", "L1", "R1", "L2", "R2", "Select", "Start", "L3", "R3",
     "Up", "Right", "Down", "Left", "Disabled",
 ];
-pub const R1_RATES: std::ops::RangeInclusive<u8> = 0..=10;
+pub const TURBO_RATES: std::ops::RangeInclusive<u8> = 0..=10;
 pub const CURVES: [&str; 3] = ["Linear", "Precision", "Quick"];
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum TurboButton {
+    #[default]
+    R1,
+    R2,
+}
+impl TurboButton {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::R1 => "R1",
+            Self::R2 => "R2",
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Settings {
@@ -22,8 +37,11 @@ pub struct Settings {
     pub strong: u8,
     pub weak: bool,
     pub map: [u8; 16],
+    // Keep the original JSON key so existing profiles retain their rate.
+    #[serde(default, rename = "r1_hz")]
+    pub turbo_hz: u8,
     #[serde(default)]
-    pub r1_hz: u8,
+    pub turbo_button: TurboButton,
     #[serde(default)]
     pub burst: u8,
     #[serde(default)]
@@ -43,7 +61,8 @@ impl Default for Settings {
             invert: false,
             strong: 100,
             weak: true,
-            r1_hz: 0,
+            turbo_hz: 0,
+            turbo_button: TurboButton::R1,
             burst: 0,
             adaptive: 0,
             stabilization: [0; 2],
@@ -71,9 +90,18 @@ impl Settings {
             self.weak as u8,
         ]);
         b[14..30].copy_from_slice(&self.map);
-        b[30] = self.r1_hz;
+        b[30] = self.turbo_hz
+            | if self.turbo_button == TurboButton::R2 {
+                0x80
+            } else {
+                0
+            };
         // Reject out-of-range values from imported profiles before packing.
-        if self.burst > 2 || self.adaptive > 2 || self.stabilization.iter().any(|&v| v > 3) {
+        if !TURBO_RATES.contains(&self.turbo_hz)
+            || self.burst > 2
+            || self.adaptive > 2
+            || self.stabilization.iter().any(|&v| v > 3)
+        {
             b[0] = 0;
         }
         b[31] = self.burst
@@ -94,10 +122,10 @@ impl Settings {
             || b[12] > 100
             || b[13] > 1
             || b[14..30].iter().any(|&v| v > 16)
-            || !R1_RATES.contains(&b[30])
+            || !TURBO_RATES.contains(&(b[30] & 0x7f))
             || b[31] & 3 == 3
             || b[31] & 12 == 12
-            || (b[30] == 0 && b[31] & 3 != 0)
+            || (b[30] & 0x7f == 0 && b[31] & 3 != 0)
         {
             return None;
         }
@@ -111,7 +139,12 @@ impl Settings {
             invert: b[11] != 0,
             strong: b[12],
             weak: b[13] != 0,
-            r1_hz: b[30],
+            turbo_hz: b[30] & 0x7f,
+            turbo_button: if b[30] & 0x80 != 0 {
+                TurboButton::R2
+            } else {
+                TurboButton::R1
+            },
             burst: b[31] & 3,
             adaptive: (b[31] >> 2) & 3,
             stabilization: [(b[31] >> 4) & 3, b[31] >> 6],
@@ -205,13 +238,19 @@ mod tests {
     #[test]
     fn r1_repeat_round_trip_and_legacy_settings() {
         let mut old = serde_json::to_value(Settings::default()).unwrap();
-        for key in ["r1_hz", "burst", "adaptive", "stabilization"] {
+        for key in [
+            "r1_hz",
+            "turbo_button",
+            "burst",
+            "adaptive",
+            "stabilization",
+        ] {
             old.as_object_mut().unwrap().remove(key);
         }
         let mut p: Settings = serde_json::from_value(old).unwrap();
-        assert_eq!(p.r1_hz, 0);
-        for hz in R1_RATES {
-            p.r1_hz = hz;
+        assert_eq!(p.turbo_hz, 0);
+        for hz in TURBO_RATES {
+            p.turbo_hz = hz;
             assert_eq!(p.packet()[30..], [hz, 0]);
             assert_eq!(Settings::decode(p.packet()), Some(p));
             assert_eq!(
@@ -245,9 +284,26 @@ mod tests {
         assert!(Settings::decode(invalid.packet()).is_none());
     }
     #[test]
+    fn r2_roundtrip_and_existing_r1_profile() {
+        let mut old = serde_json::to_value(Settings::default()).unwrap();
+        old.as_object_mut().unwrap().remove("turbo_button");
+        old["r1_hz"] = 8.into();
+        let mut p: Settings = serde_json::from_value(old).unwrap();
+        assert_eq!(p.turbo_button, TurboButton::R1);
+        assert_eq!(p.packet()[30], 8);
+        p.turbo_button = TurboButton::R2;
+        for hz in TURBO_RATES {
+            p.turbo_hz = hz;
+            assert_eq!(p.packet()[30], 0x80 | hz);
+            assert_eq!(Settings::decode(p.packet()), Some(p));
+        }
+        p.turbo_hz = 0x88;
+        assert!(Settings::decode(p.packet()).is_none());
+    }
+    #[test]
     fn presets() {
         for p in Library::default().profiles {
-            assert_eq!(p.settings.r1_hz, 0);
+            assert_eq!(p.settings.turbo_hz, 0);
             assert_eq!(Settings::decode(p.settings.packet()), Some(p.settings));
         }
         let mut b = Settings::default().packet();
