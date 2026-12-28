@@ -43,6 +43,8 @@ pub(super) fn prepare<'a>(
     record: &'a [u8; 32],
 ) -> Result<Vec<Segment<'a>>> {
     let path = journal(dir);
+    // A stale journal must not stand in for rollback consent.
+    images.check_downgrade(old)?;
     // A successful boot may have changed NVS after a lost startup reply.
     // Re-evaluate complete, digest-checked installations as ordinary updates.
     // Only rely on the previous recipe when the current flash is incomplete.
@@ -109,7 +111,7 @@ pub(super) fn finish(dir: &Path) -> Result<()> {
 
 #[cfg(all(test, bundled_receiver))]
 mod tests {
-    use super::super::board::fixtures;
+    use super::super::board::{fixtures, relabel};
     use super::*;
     fn save(dir: &Path, bytes: &[u8]) -> std::path::PathBuf {
         let path = dir.join(filename(&Sha256::digest(bytes).into()));
@@ -161,6 +163,46 @@ mod tests {
             assert!(file.is_file());
             finish(dir).unwrap();
         }
+    }
+    #[test]
+    fn rollback_needs_consent_and_resumes_from_the_newer_backup() {
+        let mut images = fixtures();
+        let (serial, record) = ([2; 6], [1; 32]);
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let mut bytes = vec![255; 2 * 1024 * 1024];
+        save(dir, &bytes);
+        for s in prepare(&images, dir, serial, &bytes, &record).unwrap() {
+            let start = s.addr as usize;
+            bytes[start..start + s.data.len()].copy_from_slice(&s.data);
+        }
+        relabel(
+            &mut bytes[0x10000..0x10000 + images.app.len()],
+            "v99.0.0-beta.1",
+        );
+        bytes[0x9000] = 0x42;
+        let newer = save(dir, &bytes);
+        // The journal of the same older version is still here from above.
+        let journaled = fs::read(journal(dir)).unwrap();
+        let refused = |images: &Images, bytes: &[u8]| {
+            let error = prepare(images, dir, serial, bytes, &record).unwrap_err();
+            assert!(error.to_string().contains("allow the rollback"), "{error}");
+        };
+        refused(&images, &bytes);
+        assert_eq!(fs::read(journal(dir)).unwrap(), journaled);
+
+        images.rollback = true;
+        let plan = prepare(&images, dir, serial, &bytes, &record).unwrap();
+        // Settings, bootloader and partition table stay in place.
+        assert_eq!(
+            plan.iter().map(|s| s.addr).collect::<Vec<_>>(),
+            [0x10f000, 0x10000]
+        );
+        bytes[0x10000..0x11000].fill(255);
+        assert!(prepare(&images, dir, serial, &bytes, &record).is_ok());
+        images.rollback = false;
+        refused(&images, &bytes);
+        assert_eq!(fs::read(newer).unwrap()[0x9000], 0x42);
     }
     #[test]
     fn working_board_with_stale_journal_can_save_settings_and_rebind() {

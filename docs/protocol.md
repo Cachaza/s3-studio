@@ -1,6 +1,6 @@
 # USB HID interface version 1
 
-Studio uses shared USB HID access on macOS. Only the matching bridge product is opened for live editing. The separate installer uses native serial and a wired DS3. Connecting a second matching bridge prevents automatic selection. The D3, D4 and D9 feature payloads are 32 bytes, excluding their report IDs. Multibyte fields are little-endian. The firmware also accepts zero padding for the 60-byte maximum Windows HID feature payload.
+Studio uses shared USB HID access on macOS. Only the matching bridge product is opened for live editing. The separate installer uses native serial and a wired DS3. Feature 12 bytes 0–5 identify the board by its Bluetooth address in reverse order. Studio refuses duplicate addresses. With multiple boards at discovery it waits for an explicit choice. A second board appearing during automatic selection pauses editing until you choose a receiver. An explicit selection stays bound to its board. The D3, D4 and D9 feature payloads are 32 bytes, excluding their report IDs. Multibyte fields are little-endian. The firmware also accepts zero padding for the 60-byte maximum Windows HID feature payload.
 
 | D3 read/write offset | Meaning |
 | --- | --- |
@@ -43,3 +43,11 @@ DA and DB each carry 60 bytes plus report ID, within the existing maximum featur
 A toggle cannot be the Shift source. R1 Turbo reserves R1. R2 Turbo excludes both R2 trigger options. Second stages must exceed the corresponding hair threshold. Quick reset requires a nonzero threshold. Every center must fall strictly inside its axis range.
 
 The receiver stores all three slots and the active index in one NVS blob on disconnect. An existing v0.2 profile becomes slot 1 on first load. The old record is retained for rollback. Downgrading restores the old record and ignores subsequent slot edits. On upgrading again, a saved bank takes precedence over that legacy record.
+
+## Slot management
+
+D9 GET byte 2 bit 3 enables DC and named DA writes. With this bit, DA SET byte 42 may be 1, followed by a 16-byte name and a final zero. Studio computes the shared transaction tag over the full DA and DB payloads after their ten-byte headers for named writes. A legacy write removes the overwritten name. Names are UTF-8, padded with zeroes, with no control characters.
+
+DC GET uses the DA GET header. Bytes 10–25, 26–41 and 42–57 hold three names. Bytes 58–59 are zero. Read DC on revision changes and check agreement with DA and DB.
+
+DC SET is 60 bytes. Bytes 0–3 are version 1, operation, source and destination. Use zero-based indices. Bytes 6–9 carry the observed little-endian revision. The operations are 1 rename (name at 10–25), 2 swap, 3 copy into an empty slot, 4 clear and 5 activate. Only swap and copy use a destination. All unused bytes are zero. Verify DC readback against the predicted active slot, mask, names and revision increment. A mismatched revision invalidates pending edits.

@@ -27,6 +27,8 @@ pub(super) struct Images {
     pub loader: Vec<u8>,
     pub table: Vec<u8>,
     pub app: Vec<u8>,
+    /// Explicit user consent to replace a newer installed version.
+    pub rollback: bool,
 }
 #[cfg(all(test, bundled_receiver))]
 pub(super) fn fixtures() -> Images {
@@ -34,7 +36,21 @@ pub(super) fn fixtures() -> Images {
         loader: include_bytes!("../../firmware/bootloader.bin").to_vec(),
         table: include_bytes!("../../firmware/partition-table.bin").to_vec(),
         app: include_bytes!("../../firmware/ds3bridge.bin").to_vec(),
+        rollback: false,
     }
+}
+/// Rewrite the version in the first segment, then the checksum and digest.
+#[cfg(all(test, bundled_receiver))]
+pub(super) fn relabel(app: &mut [u8], tag: &str) {
+    let before = app[48..80].to_vec();
+    app[48..80].fill(0);
+    app[48..48 + tag.len()].copy_from_slice(tag.as_bytes());
+    let end = app.len() - 32;
+    for (i, old) in before.iter().enumerate() {
+        app[end - 1] ^= old ^ app[48 + i];
+    }
+    let digest = Sha256::digest(&app[..end]);
+    app[end..].copy_from_slice(&digest);
 }
 fn address(s: &str) -> Result<Address> {
     let digits = s.replace([':', '-'], "");
@@ -124,6 +140,23 @@ impl Images {
         );
         Ok(())
     }
+    /// Refuse an older version than a valid installed one without consent.
+    pub(super) fn check_downgrade(&self, old: &[u8]) -> Result<()> {
+        let Some(app) = old.get(APP..RECORD).filter(|app| bridge(app)) else {
+            return Ok(());
+        };
+        let installed = super::release::version(app);
+        ensure!(self.rollback||installed.is_some(),
+            "The installed build has no published version. No write made. Allow the rollback to replace this development build.");
+        let new = super::release::version(&self.app);
+        if let (Some(installed), false) = (installed, self.rollback) {
+            ensure!(
+                new.as_ref().is_some_and(|new| *new >= installed),
+                "This board already has v{installed}. No write made. Choose that version or newer, or check devices again and allow the rollback."
+            );
+        }
+        Ok(())
+    }
     pub(super) fn plan<'a>(
         &'a self,
         old: &[u8],
@@ -142,12 +175,7 @@ impl Images {
         } else {
             ensure!(valid_s3(&old[..TABLE]) && old[TABLE..TABLE+self.table.len()]==self.table[..] && bridge(&old[APP..RECORD]),
                 "Unrecognized firmware or partition layout. No write made. Use an erased S3 or an existing DS3 receiver.");
-            if let Some(installed) = super::release::version(&old[APP..RECORD]) {
-                ensure!(
-                    super::release::version(&self.app).is_some_and(|new| new >= installed),
-                    "This board already has v{installed}. Choose that version or newer."
-                );
-            }
+            self.check_downgrade(old)?;
         }
         // Keep the installed bootloader, partition table and all NVS on updates.
         segments.push(Segment::new(RECORD as u32, binding));
@@ -303,14 +331,15 @@ mod tests {
     #[cfg(bundled_receiver)]
     #[test]
     fn blank_bridge_and_other_board() {
-        let images = fixtures();
+        let mut images = fixtures();
         let mut b = vec![255; MIN_FLASH];
         let binding = [0; 32];
-        let offsets = |b: &[u8]| {
+        let plan = |images: &Images, b: &[u8]| {
             images
                 .plan(b, &binding)
                 .map(|p| p.iter().map(|s| s.addr).collect::<Vec<_>>())
         };
+        let offsets = |b: &[u8]| plan(&images, b);
         assert_eq!(offsets(&b).unwrap(), [0, 0x8000, 0x10f000, 0x10000]);
         assert!(offsets(&b[..MIN_FLASH / 2]).is_err());
         b[..images.loader.len()].copy_from_slice(&images.loader);
@@ -318,27 +347,37 @@ mod tests {
         assert!(offsets(&b).is_err());
         b[APP..APP + images.app.len()].copy_from_slice(&images.app);
         assert_eq!(offsets(&b).unwrap(), [0x10f000, 0x10000]);
-        // Simulate a later valid app on the board by changing the version
-        // in the first segment and rebuilding the image checksum and digest.
-        let mut newer = b.clone();
+        // A later valid app, stable or beta, needs explicit rollback consent.
         let v = super::super::release::version(&images.app).unwrap();
-        let next = format!("v{}.0.0", v.major + 1);
-        newer[APP + 48..APP + 80].fill(0);
-        newer[APP + 48..APP + 48 + next.len()].copy_from_slice(next.as_bytes());
-        let end = APP + images.app.len() - 32;
-        for i in APP + 48..APP + 80 {
-            newer[end - 1] ^= b[i] ^ newer[i];
+        let app = APP..APP + images.app.len();
+        let mut newer = b.clone();
+        for tag in [
+            format!("v{}.0.0", v.major + 1),
+            format!("v{}.0.0-beta.1", v.major + 1),
+        ] {
+            relabel(&mut newer[app.clone()], &tag);
+            let error = offsets(&newer).unwrap_err().to_string();
+            assert!(error.contains(&format!("already has {tag}")), "{error}");
         }
-        let digest = Sha256::digest(&newer[APP..end]);
-        newer[end..end + 32].copy_from_slice(&digest);
+        relabel(&mut newer[app.clone()], "v0.3.0-dev");
         assert!(offsets(&newer)
             .unwrap_err()
             .to_string()
-            .contains("already has"));
+            .contains("development build"));
+        // The final release may replace its own beta without a rollback.
+        let mut beta = b.clone();
+        relabel(&mut beta[app], &format!("v{v}-beta.1"));
+        assert_eq!(offsets(&beta).unwrap(), [0x10f000, 0x10000]);
         b[APP + 80] = 0;
         assert!(offsets(&b).is_err());
         b[APP + 80] = b'd';
         b[TABLE] = 0;
         assert!(offsets(&b).is_err());
+        // Consent covers the version only, never the board checks.
+        images.rollback = true;
+        assert_eq!(plan(&images, &newer).unwrap(), [0x10f000, 0x10000]);
+        assert!(plan(&images, &b).is_err());
+        newer[TABLE] = 0;
+        assert!(plan(&images, &newer).is_err());
     }
 }

@@ -1,7 +1,7 @@
 use super::{
     board::Images,
     hex, install,
-    release::{self, Release},
+    release::{self, Channel, Listing, Release},
     scan, Target,
 };
 use crate::{
@@ -9,7 +9,7 @@ use crate::{
     views::*,
 };
 use eframe::egui::*;
-use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 enum Event {
     Progress(String),
@@ -21,11 +21,14 @@ enum Event {
 pub struct Setup {
     pub visible: bool,
     pending: Option<Receiver<Event>>,
-    checking: Option<Receiver<anyhow::Result<Vec<Release>>>>,
+    checking: Option<Receiver<anyhow::Result<Listing>>>,
+    channel: Channel,
     releases: Vec<Release>,
+    skipped: Option<String>,
     choice: usize,
     selected: Option<(Target, Images)>,
     consent: bool,
+    rollback: bool,
     status: String,
     failed: bool,
     done: bool,
@@ -45,28 +48,49 @@ impl Setup {
             self.refresh();
         }
     }
-    fn refresh(&mut self) {
+    fn cancel(&mut self) {
         self.selected = None;
         self.consent = false;
+        self.rollback = false;
+    }
+    /// Forget everything learned from the previous GitHub and device checks.
+    fn invalidate(&mut self) {
+        self.cancel();
+        self.checking = None;
         self.choice = 0;
         self.releases.clear();
+        self.skipped = None;
         self.failed = false;
-        let (tx, rx) = channel();
+        self.status.clear();
+    }
+    /// Returns whether the new channel needs a GitHub check. USB work in
+    /// progress keeps its channel.
+    fn switch(&mut self, channel: Channel) -> bool {
+        if self.busy() || channel == self.channel {
+            return false;
+        }
+        self.channel = channel;
+        self.invalidate();
+        true
+    }
+    fn refresh(&mut self) {
+        self.invalidate();
+        let channel = self.channel;
+        let (tx, rx) = mpsc::channel();
         self.checking = Some(rx);
         std::thread::spawn(move || {
-            let _ = tx.send(release::list());
+            let _ = tx.send(release::list(channel));
         });
     }
     fn start(&mut self, target: Option<(Target, Images)>) {
         let Some(release) = self.releases.get(self.choice).cloned() else {
             return;
         };
-        self.selected = None;
+        self.cancel();
         self.failed = false;
-        self.consent = false;
         self.done = false;
         self.status = "Checking USB devices…".into();
-        let (tx, rx) = channel();
+        let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
         std::thread::spawn(move || {
             let result = if let Some((t, images)) = target {
@@ -97,7 +121,10 @@ impl Setup {
             };
             self.checking = None;
             match result {
-                Ok(releases) => self.releases = releases,
+                Ok(list) => {
+                    self.releases = list.releases;
+                    self.skipped = list.skipped;
+                }
                 Err(e) => {
                     self.failed = true;
                     self.status = format!("{e:#}");
@@ -169,7 +196,11 @@ impl Setup {
                     && !on
                 {
                     let mut l = link.lock().unwrap();
-                    if l.delivery() == mode {
+                    if l.delivery() == mode
+                        && l.session == s.session
+                        && !l.rescan
+                        && l.select.is_none()
+                    {
                         l.delivery_request = Some(id);
                         l.delivery_result.clear();
                     }
@@ -194,7 +225,7 @@ impl Setup {
         ui.label(txt(message, 14., BLUE));
     }
     fn installer(&mut self, ui: &mut Ui, s: &Snapshot) {
-        title(ui, "Install receiver firmware  ·  Beta");
+        title(ui, "Install receiver firmware  ·  Beta installer");
         ui.add_space(3.);
         if self.busy() {
             ui.horizontal_wrapped(|ui| {
@@ -206,14 +237,26 @@ impl Setup {
         if self.done {
             ui.label(txt(&self.status, 15., INK));
             if ui.button("Done").clicked() {
-                *self = Self::default();
+                *self = Self {
+                    channel: self.channel,
+                    ..Default::default()
+                };
             }
             return;
         }
-        if s.active.is_some() {
-            self.selected = None;
-            self.consent = false;
+        if s.active.is_some() || !s.receivers.is_empty() {
+            self.cancel();
         }
+        let mut channel = self.channel;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(txt("Firmware channel", 15., INK));
+            ui.radio_value(&mut channel, Channel::Stable, "Stable");
+            ui.radio_value(&mut channel, Channel::Beta, "Beta prereleases");
+        });
+        if self.switch(channel) {
+            self.refresh();
+        }
+        ui.add_space(4.);
         if self.checking.is_some() {
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -242,10 +285,11 @@ impl Setup {
                     }
                     note(
                         ui,
-                        if self.choice == 0 {
-                            "Latest compatible release"
-                        } else {
-                            "Earlier release"
+                        match (self.channel, self.choice) {
+                            (Channel::Stable, 0) => "Latest compatible release",
+                            (Channel::Stable, _) => "Earlier release",
+                            (Channel::Beta, 0) => "Latest beta, may be unstable",
+                            (Channel::Beta, _) => "Earlier beta, may be unstable",
                         },
                     );
                 }
@@ -256,8 +300,16 @@ impl Setup {
             if self.releases.is_empty() {
                 if self.failed {
                     ui.label(txt(&self.status, 14., Color32::from_rgb(165, 50, 37)));
+                } else if self.channel == Channel::Beta {
+                    note(ui, "No beta firmware is available right now. Choose Stable or check GitHub again later.");
                 }
                 return;
+            }
+            if let Some(reason) = &self.skipped {
+                note(ui, reason);
+            }
+            if self.choice > 0 {
+                note(ui, "To roll back, follow the same steps with both devices wired. After the check, allow the rollback. Studio pairs the controller again, so keep both cables connected.");
             }
             ui.add_space(8.);
         }
@@ -288,17 +340,30 @@ impl Setup {
                 &mut self.consent,
                 "I want to replace this board’s firmware and the controller’s saved host.",
             );
+            // The installed version is only known once the backup is read.
+            ui.checkbox(
+                &mut self.rollback,
+                format!(
+                    "If this board has a newer version or a development build, roll it back to v{}.",
+                    self.releases[self.choice].version
+                ),
+            );
+            if self.rollback {
+                note(ui, "Settings stay on the board, but older firmware may not read ones saved by a newer version.");
+            }
             ui.horizontal(|ui| {
                 if ui
                     .add_enabled(self.consent, primary("Install and pair"))
                     .clicked()
                 {
-                    let install = self.selected.take();
+                    let mut install = self.selected.take();
+                    if let Some((_, images)) = &mut install {
+                        images.rollback = self.rollback;
+                    }
                     self.start(install);
                 }
                 if ui.button("Cancel").clicked() {
-                    self.selected = None;
-                    self.consent = false;
+                    self.cancel();
                 }
             });
         } else {
@@ -326,14 +391,17 @@ impl Setup {
             ui.add_space(4.);
             ui.horizontal_wrapped(|ui| {
                 if ui
-                    .add_enabled(s.active.is_none(), primary("Check devices"))
+                    .add_enabled(
+                        s.active.is_none() && s.receivers.is_empty(),
+                        primary("Check devices"),
+                    )
                     .clicked()
                 {
                     self.start(None);
                 }
                 note(
                     ui,
-                    if s.active.is_some() {
+                    if s.active.is_some() || !s.receivers.is_empty() {
                         "Waiting for gamepad USB to disconnect."
                     } else {
                         "This check won’t write to either device."
@@ -435,5 +503,146 @@ mod tests {
             assert_eq!(state.delivery_request, expected);
             assert!(state.request.is_none());
         }
+    }
+
+    fn list(rows: &str, channel: Channel) -> Listing {
+        release::fixture(rows, channel).unwrap()
+    }
+    /// Draws one frame per batch of events and returns the last frame's text.
+    fn draw(ctx: &Context, setup: &mut Setup, frames: Vec<Vec<Input>>) -> Vec<(String, Pos2)> {
+        let mut text = vec![];
+        for events in frames {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(812., 710.))),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                setup.show(ctx, &Snapshot::default(), &Link::default())
+            });
+            text = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    Shape::Text(t) => Some((
+                        t.galley.text().to_string(),
+                        t.visual_bounding_rect().center(),
+                    )),
+                    _ => None,
+                })
+                .collect();
+        }
+        text
+    }
+    fn click(ctx: &Context, setup: &mut Setup, label: &str) {
+        let text = draw(ctx, setup, vec![vec![], vec![]]);
+        let pos = text
+            .iter()
+            .find(|(t, _)| t.starts_with(label))
+            .unwrap_or_else(|| panic!("{label} not in {text:?}"))
+            .1;
+        let button = |pressed| {
+            vec![
+                Input::PointerMoved(pos),
+                Input::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]
+        };
+        draw(ctx, setup, vec![button(true), button(false)]);
+    }
+    fn verified() -> Option<(Target, Images)> {
+        Some((
+            Target {
+                port: "port".into(),
+                serial: [1; 6],
+                peer: [2; 6],
+                host: [3; 6],
+            },
+            Images {
+                loader: vec![],
+                table: vec![],
+                app: vec![],
+                rollback: false,
+            },
+        ))
+    }
+    fn has(text: &[(String, Pos2)], s: &str) -> bool {
+        text.iter().any(|(t, _)| t.contains(s))
+    }
+
+    #[test]
+    fn channel_change_drops_every_earlier_check() {
+        let (tx, rx) = mpsc::channel();
+        let mut setup = Setup {
+            checking: Some(rx),
+            releases: list("v0.3.0 v0.2.0", Channel::Stable).releases,
+            skipped: Some("old".into()),
+            choice: 1,
+            selected: verified(),
+            consent: true,
+            rollback: true,
+            status: "old".into(),
+            failed: true,
+            ..Default::default()
+        };
+        assert!(setup.channel == Channel::Stable && !setup.switch(Channel::Stable));
+        assert!(setup.selected.is_some());
+        assert!(setup.switch(Channel::Beta));
+        assert!(tx.send(Ok(list("v0.3.0", Channel::Stable))).is_err());
+        setup.poll();
+        assert!(setup.releases.is_empty() && setup.skipped.is_none() && setup.choice == 0);
+        assert!(setup.selected.is_none() && !setup.consent && !setup.rollback);
+        assert!(!setup.failed && setup.status.is_empty());
+        // USB work can't be detached from its channel.
+        let (_tx, rx) = mpsc::channel();
+        setup.pending = Some(rx);
+        assert!(!setup.switch(Channel::Stable));
+        assert!(setup.busy() && setup.channel == Channel::Beta);
+    }
+    #[test]
+    fn empty_beta_channel_offers_no_install() {
+        let ctx = Context::default();
+        theme(&ctx);
+        let (tx, rx) = mpsc::channel();
+        let mut setup = Setup {
+            channel: Channel::Beta,
+            checking: Some(rx),
+            ..Default::default()
+        };
+        tx.send(Ok(list("v0.3.0", Channel::Beta))).unwrap();
+        let text = draw(&ctx, &mut setup, vec![vec![], vec![]]);
+        assert!(has(&text, "No beta firmware is available"));
+        assert!(has(&text, "Stable") && !has(&text, "v0.3.0"));
+        assert!(!has(&text, "Check devices"));
+    }
+    #[test]
+    fn earlier_version_explains_rollback_and_consent_starts_clear() {
+        let ctx = Context::default();
+        theme(&ctx);
+        let mut setup = Setup {
+            releases: list("v0.3.0 v0.2.0", Channel::Stable).releases,
+            ..Default::default()
+        };
+        assert!(!has(
+            &draw(&ctx, &mut setup, vec![vec![], vec![]]),
+            "To roll back"
+        ));
+        setup.choice = 1;
+        assert!(has(
+            &draw(&ctx, &mut setup, vec![vec![], vec![]]),
+            "To roll back"
+        ));
+        setup.selected = verified();
+        // Allowing a rollback alone never enables the installation.
+        click(&ctx, &mut setup, "If this board has a newer version");
+        assert!(setup.rollback && !setup.consent);
+        click(&ctx, &mut setup, "Install and pair");
+        assert!(setup.selected.is_some() && !setup.busy());
+        click(&ctx, &mut setup, "Cancel");
+        assert!(setup.selected.is_none() && !setup.rollback && !setup.busy());
     }
 }

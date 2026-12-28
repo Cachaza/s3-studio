@@ -23,11 +23,24 @@ sudo install -m 0644 70-s3-studio.rules /etc/udev/rules.d/70-s3-studio.rules
 sudo udevadm control --reload-rules
 ```
 
+## Choose a channel or an earlier version
+
+**Firmware channel** offers **Stable** releases by default. **Beta prereleases** lists only versions published as prereleases, which may be unstable. If there are none, Studio says so and offers nothing to install from that channel. Changing the channel discards the previous GitHub check, verified download, devices and confirmations. Studio starts on Stable each time you open it. This setting is separate from the Beta input timing below.
+
+To go back to an earlier version:
+
+1. Choose the version in the menu beside **Check GitHub**. To leave a beta, choose **Stable** first. Its latest version can still be older than your beta.
+2. Connect both devices, choose **Check devices** and check the addresses as in a normal installation.
+3. Tick the replacement confirmation and **If this board has a newer version or a development build, roll it back**. Without the second one Studio stops before writing when it finds a newer release or a development version it can’t compare. It reads the installed version from the backup, so it can't tell you earlier.
+4. Choose **Install and pair**. A rollback writes the controller binding and checks pairing again, so keep both cables connected until it finishes. Then unplug only the controller and press PS.
+
+A rollback keeps the bootloader, partition table and saved settings. Older firmware may not read settings saved by a newer version. For example, v0.2 ignores the onboard slots added in v0.3 and uses the profile last saved by v0.2. The slots stay stored for when you update again. Profiles in Studio’s own library aren't changed. If a rollback is interrupted, retry the same version and allow the rollback again.
+
 ## Compare timings in the same game
 
 With the wireless pad connected, open **Receiver setup → Input timing**. Choose **Normal** for complete reports or **Beta** to forward sticks, buttons and triggers with the first validated fragment. The second fragment still supplies motion and battery. Beta follows the early delivery used by v0.1.0. Normal is the default when the receiver has no saved mode.
 
-Studio reads back the active mode. The switch leaves your game profile alone. Power down the controller before unplugging the board so it can save the choice. Older receiver firmware leaves these controls disabled. Switching modes does not roll back the whole firmware.
+Studio reads back the active mode. The switch leaves your game profile alone. Power down the controller before unplugging the board so it can save the choice. Older receiver firmware leaves these controls disabled. Switching modes does not change the firmware version.
 
 ## Recovery
 
@@ -37,7 +50,7 @@ Backups are grouped by the board’s native USB serial under the following folde
 * Windows — `%LOCALAPPDATA%\S3Bridge\S3 Studio\data\Backups`
 * Linux — `$XDG_DATA_HOME/s3studio/Backups`, usually `~/.local/share/s3studio/Backups`
 
-Keep the entire folder, including any `installing.json`. Backups can contain private device data. If a cable comes loose, reconnect the same board and wired pad and retry with the same firmware version. Recovery needs internet access. Use the version menu if a newer release has appeared. If the board no longer starts, hold BOOT, tap RESET and release BOOT to enter the ROM loader. If flashing verifies but Studio cannot confirm startup, release BOOT, tap RESET and try setup again. A retry checks the original backup, board, planned bytes and untouched sectors. If it refuses, stop and inspect the backup. A single factory slot cannot guarantee uninterrupted operation during a power failure.
+Keep the entire folder, including any `installing.json`. Backups can contain private device data. If a cable comes loose, reconnect the same board and wired pad and retry with the same firmware version. Recovery needs internet access. Use the same channel and the version menu if a newer release has appeared. If the board no longer starts, hold BOOT, tap RESET and release BOOT to enter the ROM loader. If flashing verifies but Studio cannot confirm startup, release BOOT, tap RESET and try setup again. A retry checks the original backup, board, planned bytes and untouched sectors. If it refuses, stop and inspect the backup. A single factory slot cannot guarantee uninterrupted operation during a power failure.
 
 To restore a controller host, use the matching firmware checkout and its [helper environment](https://github.com/Cachaza/esp32-s3-ds3-bridge/blob/main/docs/setup.md). In that checkout with just the matching pad wired, run `.venv/bin/python tools/pair.py restore "/full/path/to/peer-host.host"` using the actual filename. The helper checks the controller and file contents and verifies the write. A controller already paired to this receiver produces no new host backup. Keep the one from its original pairing.
 
@@ -45,10 +58,10 @@ For a supervised full board restore, choose the original pre-install `board-<sha
 
 ## Where updates come from
 
-Opening **Receiver setup** checks the [firmware releases](https://github.com/Cachaza/esp32-s3-ds3-bridge/releases) over HTTPS. **Check GitHub** refreshes the list. Studio selects the highest compatible numeric version from the latest page of public releases. It skips drafts, prereleases and other controller families. No account is needed. The request sends no board identifiers, calibration or profiles. You can edit profiles and switch input timing offline.
+Opening **Receiver setup** checks the [firmware releases](https://github.com/Cachaza/esp32-s3-ds3-bridge/releases) over HTTPS. **Check GitHub** refreshes the list. Studio lists compatible versions of the chosen channel from the 100 most recent releases, starting at v0.2.0, and selects the highest. A release is a beta if GitHub marks it as a prerelease or its tag ends in `-alpha.N`, `-beta.N` or `-rc.N`. Studio skips drafts, other tag suffixes and other controller families. If the newest release has missing or invalid files, Studio says why it isn’t offered. No account is needed. The request sends no board identifiers, calibration or profiles. You can edit profiles and switch input timing offline.
 
 Studio checks each file’s size and SHA-256 against GitHub’s release metadata, checks the ESP32-S3 image headers, exact partition layout and app version, then holds those bytes until you confirm or cancel. This trusts the GitHub repository and its maintainers. It does not independently verify a publisher signature. A failed check stops setup. Updating firmware still needs the wired controller and your confirmation. Studio itself is updated separately.
 
 ## Test a release from source
 
-Run `cargo test --locked` for offline tests. To include real-image recovery tests, copy the three release binaries into `firmware/` and rename `ds3bridge-studio-v1.bin` to `ds3bridge.bin`. These files are test fixtures only. Run `cargo test --locked public_release -- --ignored --nocapture` to verify the newest public release against GitHub and any local fixtures without accessing USB.
+Run `cargo test --locked` for offline tests. To include real-image recovery tests, copy the three release binaries into `firmware/` and rename `ds3bridge-studio-v1.bin` to `ds3bridge.bin`. These files are test fixtures only. Run `cargo test --locked public_release -- --ignored --nocapture` to verify the newest stable release against GitHub and any local fixtures without accessing USB.

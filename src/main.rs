@@ -1,11 +1,14 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+mod bank;
 mod device;
 mod guide;
+mod manager;
 mod model;
 #[cfg(target_os = "macos")]
 mod overlay;
 mod pad;
 mod setup;
+mod share;
 mod views;
 use device::{Link, Snapshot};
 use eframe::egui::*;
@@ -38,6 +41,8 @@ fn needs_replace(s: &Snapshot, slot: u8, draft: model::Settings) -> bool {
 struct Studio {
     setup: setup::Setup,
     guide: Option<guide::Page>,
+    manager: Option<manager::Manager>,
+    session: u64,
     link: Link,
     lib: Library,
     tab: usize,
@@ -61,6 +66,8 @@ impl Studio {
         Self {
             setup: setup::Setup::default(),
             guide: guide::welcome(),
+            manager: None,
+            session: 0,
             link: device::monitor(),
             lib,
             tab: 0,
@@ -91,6 +98,7 @@ impl Studio {
     }
     fn navigate(&mut self, action: guide::Action) {
         use guide::Action;
+        self.manager = None;
         if !matches!(action, Action::Open(_)) {
             self.leave_guide();
         }
@@ -135,17 +143,22 @@ impl Studio {
                     ui.label(txt("GAME PROFILES", 12., FADE).strong());
                 });
                 ui.spacing_mut().item_spacing.y = 5.;
+                // Keep all three starter rows visible even in the 590 pt window.
+                // Reserve the measured space for navigation and multiline status.
+                let row_height = 43.;
+                let starters = 3. * row_height + 2. * ui.spacing().item_spacing.y;
                 ScrollArea::vertical()
-                    // Keep both navigation buttons and the connection status in view.
-                    .max_height((ui.available_height() - 290.).max(96.))
+                    .max_height((ui.available_height() - 322.).max(starters))
                     .show(ui, |ui| {
                         for (i, p) in self.lib.profiles.iter().enumerate() {
                             let (r, resp) = ui.allocate_exact_size(
-                                vec2(ui.available_width(), 43.),
+                                vec2(ui.available_width(), row_height),
                                 Sense::click(),
                             );
-                            let on =
-                                i == self.lib.index && !self.setup.visible && self.guide.is_none();
+                            let on = i == self.lib.index
+                                && !self.setup.visible
+                                && self.guide.is_none()
+                                && self.manager.is_none();
                             if on || resp.hovered() {
                                 ui.painter().rect_filled(
                                     r,
@@ -192,6 +205,7 @@ impl Studio {
                                 .clicked()
                             {
                                 self.setup.visible = false;
+                                self.manager = None;
                                 if self.guide.take().is_some() {
                                     guide::dismiss();
                                 }
@@ -212,11 +226,30 @@ impl Studio {
                     .clicked()
                 {
                     self.setup.visible = false;
+                    self.manager = None;
                     self.leave_guide();
                     self.name.clear();
                     self.dialog = Some(Dialog::New);
                 }
-                ui.add_space(14.);
+                if ui
+                    .add(
+                        Button::new(txt("Profile manager", 15., WHITE))
+                            .fill(if self.manager.is_some() { BLUE } else { INK })
+                            .stroke((1., Color32::from_rgb(68, 81, 105)))
+                            .corner_radius(8)
+                            .min_size(vec2(180., 36.)),
+                    )
+                    .clicked()
+                {
+                    self.leave_guide();
+                    self.setup.visible = false;
+                    self.manager = if self.manager.is_some() {
+                        None
+                    } else {
+                        Some(manager::Manager::default())
+                    };
+                }
+                ui.add_space(5.);
                 if ui
                     .add(
                         Button::new(txt("Receiver setup", 15., WHITE).strong())
@@ -250,7 +283,9 @@ impl Studio {
                         ui.label(txt(format!("Battery   {}", s.battery()), 14., FADE));
                     } else {
                         ui.label(txt(
-                            if s.active.is_some() {
+                            if !s.receivers.is_empty() && s.receiver.is_none() {
+                                "Choose a board in Profile manager."
+                            } else if s.active.is_some() {
                                 "No live wireless input"
                             } else {
                                 "Press PS on the controller to connect."
@@ -273,7 +308,11 @@ impl Studio {
                             color,
                         ));
                     });
-                    ui.label(txt("DualShock 3", 17., WHITE).strong());
+                    if let Some(id) = s.receiver {
+                        ui.label(txt(format!("DS3  ·  {}", id.label()), 14., WHITE).strong());
+                    } else {
+                        ui.label(txt("DualShock 3", 17., WHITE).strong());
+                    }
                     ui.add_space(6.);
                     let (r, _) = ui.allocate_exact_size(vec2(180., 1.), Sense::hover());
                     ui.painter().line_segment(
@@ -287,10 +326,14 @@ impl Studio {
         let settings = self.lib.profiles[self.lib.index].settings;
         let mut l = self.link.lock().unwrap();
         if l.live()
+            && l.session == self.session
+            && l.select.is_none()
+            && !l.rescan
             && !l.applying
             && l.revision == revision
             && device::compatible(&settings, &l.data, l.turbo_caps)
         {
+            l.apply_name = bank::label(&self.lib.profiles[self.lib.index].name).to_owned();
             l.request = Some((settings, slot, revision));
             l.applying = true;
             l.message.clear();
@@ -448,6 +491,14 @@ impl eframe::App for Studio {
         let snapshot = self.link.lock().unwrap().clone();
         let old = self.lib.clone();
         let s = &snapshot;
+        if s.session != self.session {
+            self.session = s.session;
+            self.target = None;
+            if matches!(self.dialog, Some(Dialog::Import(_) | Dialog::Replace(..))) {
+                self.dialog = None;
+            }
+            cancel_calibration(ctx);
+        }
         ctx.request_repaint_after(Duration::from_millis(if s.live() { 33 } else { 200 }));
         #[cfg(target_os = "macos")]
         if !self.setup.busy() && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Q)) {
@@ -465,14 +516,36 @@ impl eframe::App for Studio {
         if !self.setup.busy() && self.dialog.is_none() {
             if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F1)) {
                 self.toggle_guide(s);
-            } else if self.guide.is_some()
+            } else if (self.guide.is_some() || self.manager.is_some())
                 && !ctx.memory(|m| m.any_popup_open())
                 && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
             {
                 self.leave_guide();
+                self.manager = None;
             }
         }
         self.sidebar(ctx, s);
+        if let Some(manager) = self.manager.as_mut().filter(|_| !self.setup.busy()) {
+            cancel_calibration(ctx);
+            let action = manager.show(ctx, s, &self.link, &self.lib, self.readonly);
+            if let Some(action) = action {
+                self.manager = None;
+                match action {
+                    manager::Action::Close => (),
+                    manager::Action::Prepare(profile, slot) => {
+                        self.navigate(guide::Action::Prepare { profile, slot })
+                    }
+                    manager::Action::Import(profile) => {
+                        share::add(&mut self.lib, profile);
+                        self.target = None;
+                        self.tab = 0;
+                        self.save = Some(Instant::now());
+                    }
+                }
+            }
+            self.persist();
+            return;
+        }
         if let Some(page) = self.guide.filter(|_| !self.setup.busy()) {
             self.persist();
             views::cancel_calibration(ctx);

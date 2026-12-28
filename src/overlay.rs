@@ -1,4 +1,4 @@
-//! A click-through Turbo readout. The HID worker only schedules transitions.
+//! A click-through profile and Turbo readout. The HID worker only schedules transitions.
 //! All AppKit objects stay on the main thread.
 use crate::{device::Snapshot, model::TurboButton};
 use dispatch2::DispatchQueue;
@@ -22,6 +22,9 @@ struct Rate {
 
 #[derive(Default)]
 pub struct Indicator {
+    slot: Option<u8>,
+    slot_until: Option<Instant>,
+    visible: Option<String>,
     last: Option<Rate>,
     held: Option<Instant>,
     adjusting: bool,
@@ -48,7 +51,7 @@ impl Indicator {
         let ps = s.data[13] & 16 != 0;
         let chord = ps && matches!(s.data[11], 0 | 4);
         let mut show = self.last != Some(rate) || (chord && !self.adjusting);
-        if !ps || self.last.is_none() || chord || trigger {
+        if !ps || self.last.is_none() || chord || trigger || matches!(s.data[11], 2 | 6) {
             // Ignore wake and existing shortcuts until PS is released.
             self.held = None;
         } else if !self.ps_down {
@@ -72,10 +75,43 @@ impl Indicator {
         self.until.map(|_| rate)
     }
 
+    fn readout(&mut self, s: &Snapshot, now: Instant) -> Option<String> {
+        let slot = (s.live() && s.turbo_caps & 4 != 0).then_some(s.slot);
+        let switched = self.slot != slot && (self.slot.is_some() || s.occupied.count_ones() > 1);
+        let previous = self.last;
+        self.slot = slot;
+        let rate = self.sample(s, now);
+        if switched && slot.is_some() {
+            self.slot_until = Some(now + DISPLAY);
+        } else if slot.is_none()
+            || self.slot_until.is_some_and(|t| t <= now)
+            || previous != self.last
+            || matches!(s.data[11], 0 | 4) && s.data[13] & 16 != 0
+        {
+            self.slot_until = None;
+        }
+        let profile = self.slot_until.and(slot).map(|i| {
+            let label = &s.names[i as usize];
+            if label.is_empty() {
+                format!("Slot {}", i + 1)
+            } else {
+                format!("{label}   ·   Slot {}", i + 1)
+            }
+        });
+        let turbo = rate.map(|r| {
+            let state = if r.active { "Turbo" } else { "Paused" };
+            format!("{}   ·   {state}     {} Hz", r.button.label(), r.hz)
+        });
+        match (profile, turbo) {
+            (Some(p), Some(t)) => Some(format!("{p}     |     {t}")),
+            (p, t) => p.or(t),
+        }
+    }
+
     pub fn update(&mut self, s: &Snapshot, now: Instant) {
-        let before = self.until.and(self.last);
-        let after = self.sample(s, now);
-        if before != after {
+        let after = self.readout(s, now);
+        if self.visible != after {
+            self.visible = after.clone();
             present(after);
         }
     }
@@ -83,7 +119,7 @@ impl Indicator {
 
 impl Drop for Indicator {
     fn drop(&mut self) {
-        if self.until.is_some() {
+        if self.visible.is_some() {
             present(None);
         }
     }
@@ -93,7 +129,7 @@ thread_local! {
     static PANEL: RefCell<Option<Retained<NSPanel>>> = const { RefCell::new(None) };
 }
 
-fn present(rate: Option<Rate>) {
+fn present(rate: Option<String>) {
     DispatchQueue::main().exec_async(move || {
         let Some(mtm) = MainThreadMarker::new() else {
             return;
@@ -109,7 +145,7 @@ fn present(rate: Option<Rate>) {
     });
 }
 
-fn panel(mtm: MainThreadMarker, rate: Rate) -> Option<Retained<NSPanel>> {
+fn panel(mtm: MainThreadMarker, rate: String) -> Option<Retained<NSPanel>> {
     // A captured game pointer normally sits in the middle of its screen.
     let cursor = NSEvent::mouseLocation();
     let screen = NSScreen::screens(mtm)
@@ -121,12 +157,7 @@ fn panel(mtm: MainThreadMarker, rate: Rate) -> Option<Retained<NSPanel>> {
         })
         .or_else(|| NSScreen::mainScreen(mtm))?;
     let visible = screen.visibleFrame();
-    let state = if rate.active { "Turbo" } else { "Paused" };
-    let text = NSString::from_str(&format!(
-        "{}   ·   {state}     {} Hz",
-        rate.button.label(),
-        rate.hz
-    ));
+    let text = NSString::from_str(&rate);
     let label = NSTextField::labelWithString(&text, mtm);
     // The original 18 pt badge at the right edge was missed on a 5120x1440
     // display. Center it above the game, sizing to height rather than width.
@@ -134,6 +165,14 @@ fn panel(mtm: MainThreadMarker, rate: Rate) -> Option<Retained<NSPanel>> {
     label.setFont(Some(&NSFont::boldSystemFontOfSize(em)));
     label.setTextColor(Some(&NSColor::whiteColor()));
     label.sizeToFit();
+    // A profile plus rate can be wider than a compact game display.
+    let available = visible.size.width - 2. * em;
+    if label.frame().size.width > available {
+        label.setFont(Some(&NSFont::boldSystemFontOfSize(
+            em * available / label.frame().size.width,
+        )));
+        label.sizeToFit();
+    }
     // Use the label's intrinsic size with one em horizontal padding.
     let pad = em;
     let size = NSSize::new(
@@ -284,5 +323,27 @@ mod tests {
         assert_eq!(indicator.sample(&s, t + DISPLAY).unwrap().hz, 10);
         s.data[31] = 7; // legacy receiver has no session-rate field
         assert!(indicator.sample(&s, t + DISPLAY).is_none());
+    }
+
+    #[test]
+    fn switch_without_turbo_and_same_rate_show_profile() {
+        let mut i = Indicator::default();
+        let mut s = connected();
+        let t = Instant::now();
+        s.turbo_caps = 15;
+        s.occupied = 7;
+        s.names = ["Shooter".into(), "Racing".into(), String::new()];
+        assert!(i.readout(&s, t).unwrap().contains("Shooter"));
+        s.slot = 1;
+        let msg = i.readout(&s, t + DISPLAY).unwrap();
+        assert_eq!(msg, "Racing   ·   Slot 2");
+        s.slot = 2;
+        s.data[31] = 9;
+        assert_eq!(i.readout(&s, t + 2 * DISPLAY).unwrap(), "Slot 3");
+        assert!(i.readout(&s, t + 3 * DISPLAY).is_none());
+        s.slot = 0;
+        assert!(i.readout(&s, t + 3 * DISPLAY).is_some());
+        s.data[1] = 0;
+        assert!(i.readout(&s, t + 3 * DISPLAY).is_none());
     }
 }

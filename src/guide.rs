@@ -121,7 +121,7 @@ fn connect(ui: &mut Ui, s: &Snapshot, action: &mut Option<Action>) {
         );
         if !s.live() {
             if !env!("CARGO_PKG_VERSION_PRE").is_empty() {
-                note(ui, "Setup installs public firmware. If you already have development firmware, skip installation to keep profile switching.");
+                note(ui, "Setup lists published Stable and Beta versions. Keep your development build if the listed versions lack the features you use.");
             }
             if primary(ui, "Open receiver setup") {
                 *action = Some(Action::Setup);
@@ -165,6 +165,7 @@ fn profiles(ui: &mut Ui, s: &Snapshot, lib: &Library, readonly: bool, action: &m
             "Use the D-pad and let it return to center between taps. Empty slots are skipped. The shortcut works with Studio closed.",
         );
         step(ui, "Save before unplugging", "Hold PS until the lights go out. Leave USB connected while the receiver saves.");
+        step(ui,"Profile manager","Rename or rearrange slots on supported receivers. Export a file to share, or import a copy to review. On Mac, keep Studio open to see the slot when you switch.");
         let ui = &mut cols[1];
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());

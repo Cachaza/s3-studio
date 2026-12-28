@@ -1,21 +1,35 @@
 //! No access to USB, local profiles or GitHub credentials. Consent pins the
 //! downloaded bytes in memory, even if a newer release appears during setup.
 use super::board::{Images, MAX_APP, TABLE};
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use semver::Version;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 
 const REPO: &str = "Cachaza/esp32-s3-ds3-bridge";
-// Bound the default GitHub page (30 releases, estimated 128 KiB each with notes).
-const INDEX_LIMIT: usize = 30 * 128 * 1024;
+// GitHub's maximum page, so frequent betas don't hide earlier stable versions.
+const PAGE: usize = 100;
+// Estimated 128 KiB per release with notes.
+const INDEX_LIMIT: usize = PAGE * 128 * 1024;
 const FILES: [(&str, usize); 3] = [
     ("bootloader.bin", TABLE),
     ("partition-table.bin", 0xc00),
     ("ds3bridge-studio-v1.bin", MAX_APP),
 ];
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum Channel {
+    #[default]
+    Stable,
+    Beta,
+}
+/// Releases of one channel, newest first. An empty Beta list is a normal state.
+pub(super) struct Listing {
+    pub releases: Vec<Release>,
+    /// Why a newer release than the first one can't be offered.
+    pub skipped: Option<String>,
+}
 #[derive(Deserialize)]
 struct Entry {
     tag_name: String,
@@ -37,39 +51,63 @@ pub(super) struct Release {
 
 fn parse(tag: &str) -> Option<Version> {
     let v = Version::parse(tag.strip_prefix('v')?).ok()?;
-    (v.pre.is_empty() && v.build.is_empty()).then_some(v)
+    // Other suffixes, such as git describe output, have no release order.
+    let known = v.pre.is_empty()
+        || v.pre.split_once('.').is_some_and(|(kind, n)| {
+            ["alpha", "beta", "rc"].contains(&kind) && n.parse::<u32>().is_ok()
+        });
+    (known && v.build.is_empty()).then_some(v)
 }
 pub(super) fn version(app: &[u8]) -> Option<Version> {
     let field = app.get(48..80)?; // esp_app_desc_t.version
     parse(std::str::from_utf8(&field[..field.iter().position(|b| *b == 0)?]).ok()?)
 }
 
-fn index(bytes: &[u8]) -> Result<Vec<Release>> {
+fn index(bytes: &[u8], channel: Channel) -> Result<Listing> {
     let mut releases = vec![];
-    let mut invalid = None;
+    let mut invalid: Option<(Version, anyhow::Error)> = None;
     for entry in serde_json::from_slice::<Vec<Entry>>(bytes)? {
         let Some(version) = parse(&entry.tag_name) else {
             continue;
         };
+        // Either GitHub's flag or the tag marks a prerelease. Never call it stable.
+        let found = if entry.prerelease || !version.pre.is_empty() {
+            Channel::Beta
+        } else {
+            Channel::Stable
+        };
         if entry.draft
-            || entry.prerelease
+            || found != channel
             || version < Version::new(0, 2, 0)
             || !entry.assets.iter().any(|a| a.name == FILES[2].0)
         {
             continue;
         }
-        match compatible(entry, version) {
+        match compatible(entry, version.clone()) {
             Ok(r) => releases.push(r),
-            Err(error) => invalid = Some(error),
+            Err(error) if invalid.as_ref().is_none_or(|(v, _)| *v < version) => {
+                invalid = Some((version, error))
+            }
+            Err(_) => (),
         }
     }
     releases.sort_by(|a, b| b.version.cmp(&a.version));
-    if releases.is_empty() {
-        return Err(invalid.unwrap_or_else(|| {
-            anyhow::anyhow!("No compatible DS3 firmware on GitHub. Try again later.")
-        }));
-    }
-    Ok(releases)
+    let Some(latest) = releases.first() else {
+        return match (invalid, channel) {
+            (Some((_, error)), _) => Err(error),
+            (None, Channel::Stable) => {
+                bail!("No compatible DS3 firmware on GitHub. Try again later.")
+            }
+            (None, Channel::Beta) => Ok(Listing {
+                releases,
+                skipped: None,
+            }),
+        };
+    };
+    let skipped = invalid
+        .filter(|(v, _)| *v > latest.version)
+        .map(|(v, error)| format!("v{v} can’t be installed. {error}"));
+    Ok(Listing { releases, skipped })
 }
 
 fn compatible(entry: Entry, version: Version) -> Result<Release> {
@@ -127,14 +165,15 @@ fn get(agent: &ureq::Agent, url: &str, limit: usize) -> Result<Vec<u8>> {
         .limit(limit as u64)
         .read_to_vec()?)
 }
-pub(super) fn list() -> Result<Vec<Release>> {
+pub(super) fn list(channel: Channel) -> Result<Listing> {
     index(
         &get(
             &agent(),
-            &format!("https://api.github.com/repos/{REPO}/releases"),
+            &format!("https://api.github.com/repos/{REPO}/releases?per_page={PAGE}"),
             INDEX_LIMIT,
         )
         .context("Couldn’t check GitHub. Check your connection or retry later.")?,
+        channel,
     )
 }
 impl Release {
@@ -164,6 +203,7 @@ impl Release {
             loader: file(loader)?,
             table: file(table)?,
             app: file(app)?,
+            rollback: false,
         };
         images.check()?;
         ensure!(
@@ -174,12 +214,18 @@ impl Release {
     }
 }
 
+/// Listing for panel tests from space-separated tags.
+#[cfg(test)]
+pub(super) fn fixture(tags: &str, channel: Channel) -> Result<Listing> {
+    let rows: Vec<_> = tags.split(' ').map(tests::entry).collect();
+    index(&serde_json::to_vec(&rows)?, channel)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::{json, Value};
 
-    fn entry(tag: &str) -> Value {
+    pub(super) fn entry(tag: &str) -> Value {
         let assets: Vec<_> = FILES
             .iter()
             .map(|(name, _)| {
@@ -192,7 +238,57 @@ mod tests {
         json!({"tag_name":tag,"draft":false,"prerelease":false,"assets":assets})
     }
     fn parse_list(v: Value) -> Result<Vec<Release>> {
-        index(&serde_json::to_vec(&v)?)
+        Ok(index(&serde_json::to_vec(&v)?, Channel::Stable)?.releases)
+    }
+    fn betas(v: Value) -> Result<Listing> {
+        index(&serde_json::to_vec(&v)?, Channel::Beta)
+    }
+    fn versions(list: &[Release]) -> Vec<String> {
+        list.iter().map(|r| r.version.to_string()).collect()
+    }
+    #[test]
+    fn beta_channel_lists_only_prereleases() {
+        let mut flagged = entry("v0.4.0");
+        flagged["prerelease"] = json!(true);
+        let mut draft = entry("v0.9.0-beta.1");
+        draft["draft"] = json!(true);
+        let rows = json!([
+            flagged,
+            draft,
+            entry("v0.3.0"),
+            entry("v0.3.0-beta.2"),
+            entry("v0.3.0-beta.10"),
+            entry("v0.3.0-rc.1"),
+            entry("v0.3.0-4-gabc123"),
+            entry("v0.3.0-beta.1+lab"),
+            entry("v0.3.0-beta.1/../lab")
+        ]);
+        let list = betas(rows.clone()).unwrap();
+        assert_eq!(
+            versions(&list.releases),
+            ["0.4.0", "0.3.0-rc.1", "0.3.0-beta.10", "0.3.0-beta.2"]
+        );
+        assert_eq!(versions(&parse_list(rows).unwrap()), ["0.3.0"]);
+        let _ = list.releases[2].load(|url, _| {
+            assert_eq!(url,"https://github.com/Cachaza/esp32-s3-ds3-bridge/releases/download/v0.3.0-beta.10/bootloader.bin");
+            Ok(vec![0])
+        });
+    }
+    #[test]
+    fn missing_channel_never_falls_back() {
+        let none = betas(json!([entry("v0.3.0")])).unwrap();
+        assert!(none.releases.is_empty() && none.skipped.is_none());
+        assert!(parse_list(json!([entry("v0.3.0-beta.1")])).is_err());
+        // A broken beta is an error, not an empty channel.
+        let mut broken = entry("v0.4.0-beta.1");
+        broken["assets"][0]["digest"] = Value::Null;
+        assert!(betas(json!([broken, entry("v0.3.0")])).is_err());
+        // Offering an older beta instead says why.
+        let list = betas(json!([broken, entry("v0.3.0-beta.1")])).unwrap();
+        assert_eq!(versions(&list.releases), ["0.3.0-beta.1"]);
+        assert!(list.skipped.unwrap().contains("v0.4.0-beta.1"));
+        let list = betas(json!([broken, entry("v0.4.0-beta.2")])).unwrap();
+        assert!(list.skipped.is_none());
     }
     #[test]
     fn only_published_ds3_versions_in_numeric_order() {
@@ -277,7 +373,7 @@ mod tests {
     #[test]
     #[ignore = "explicit GitHub check, no USB access"]
     fn public_release() {
-        let r = list().unwrap().remove(0);
+        let r = list(Channel::Stable).unwrap().releases.remove(0);
         let images = r.download().unwrap();
         println!(
             "Verified DS3 v{} ({} app bytes)",

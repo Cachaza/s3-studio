@@ -1,6 +1,6 @@
 # S3 Studio • Set up your ESP32-S3 wireless gamepad receiver
 
-> **v0.3.0 development branch.** Try three onboard profiles, button toggles, Shift mappings, two-stage triggers, quick reset, stick calibration and rumble notifications. [See the controls and setup notes](https://github.com/Cachaza/s3-studio/blob/develop/v0.3.0/docs/profiles.md). These changes still need hardware testing. The downloads below are for the latest public release.
+> **v0.3.0 preview.** Switch between three profiles while you play, share a setup with a friend and choose a firmware channel. The screenshots show the development build. Public downloads may have fewer features. [Try the development builds](docs/profiles.md#try-the-v030-development-builds).
 
 **Turn one ESP32-S3 into a USB receiver for your DualShock 3.** S3 Studio installs the firmware and pairs the controller. After that, plug in the receiver and press **PS** to play. Studio can stay closed.
 
@@ -10,11 +10,27 @@ I built this because my PS3 controller wouldn’t connect to my Mac over Bluetoo
 
 I’ve played wirelessly on an Apple Silicon Mac. Windows and Linux builds are available for testing. [See what’s been verified on each platform](#downloads-and-tests).
 
+## See what the game gets
+
+[![Studio showing the Shooter profile, stick position, trigger pressure and the buttons sent to the game](docs/studio-monitor.png)](docs/studio-monitor.png)
+
+*Amber shows what you pressed. Blue shows what the game receives. Here a light squeeze on each trigger becomes a full press. The preview uses simulated input mapped through the receiver code.*
+
+| [Switch profiles or share a setup](docs/studio-manager.png) | [Pick a firmware channel](docs/studio-setup.png) |
+| --- | --- |
+| [![Three receiver slots with Shooter active, export and import controls](docs/studio-manager.png)](docs/studio-manager.png) | [![Receiver setup with Stable and Beta firmware options](docs/studio-setup.png)](docs/studio-setup.png) |
+
+Put two profiles on the receiver, then hold **PS** and tap **D-pad Left or Right**. Studio can stay closed. On Mac, leave it running for a brief readout over your game. Here’s the overlay with simulated input.
+
+![Shooter, slot 2, R1 Turbo at 8 Hz](docs/studio-overlay.png)
+
 ## Which controller do you have?
 
 **DualShock 3** is the controller you can pair in Studio today. The receiver works on its own once you’ve set it up. Open Studio again to see what the game receives, tune your controls or update the firmware.
 
 **Xbox Series X/S, Xbox One S with BLE firmware, DualShock 4, DualSense or original Switch Pro?** [Try the experimental receiver builds](https://github.com/Cachaza/esp32-s3-ds3-bridge/tree/controller-lab/controllers). They’re separate source builds for testing basic controls. Only simulated inputs have been tested so far. The Classic build still lacks standard Bluetooth pairing. [Share your results](https://github.com/Cachaza/esp32-s3-ds3-bridge/issues/new) to help bring another controller to Studio.
+
+**Playing together?** Each receiver pairs to one DS3. Set up one board and pad at a time. With both pads connected, open **Profile manager → Find receivers** to choose which board Studio edits and monitors. This multi-receiver workflow still needs a two-player hardware test. A Wii Remote isn’t supported.
 
 ## From USB cables to wireless play
 

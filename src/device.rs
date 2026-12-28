@@ -1,3 +1,4 @@
+use crate::bank;
 use crate::model::{Extra, Settings, TurboButton};
 use hidapi::{HidApi, HidDevice};
 use std::sync::{Arc, Mutex};
@@ -6,6 +7,14 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Default)]
 pub struct Snapshot {
     pub slot: u8,
+    pub session: u64,
+    pub receiver: Option<Receiver>,
+    pub receivers: Vec<Receiver>,
+    pub select: Option<Receiver>,
+    pub rescan: bool,
+    pub change: Option<bank::Change>,
+    pub names: bank::Names,
+    pub apply_name: String,
     pub occupied: u8,
     pub shifted: bool,
     pub latched: u16,
@@ -126,11 +135,43 @@ fn pages(p: Settings, slot: u8, rev: u32) -> [[u8; 61]; 2] {
     [a, b]
 }
 
-fn write_slot(d: &HidDevice, p: Settings, slot: u8, rev: u32) -> Result<(), String> {
+fn slot_pages(
+    p: Settings,
+    slot: u8,
+    rev: u32,
+    name: Option<&str>,
+) -> Result<[[u8; 61]; 2], String> {
     if slot >= 3 {
         return Err("Choose receiver slot 1, 2 or 3.".into());
     }
-    for page in pages(p, slot, rev) {
+    let mut pair = pages(p, slot, rev);
+    if let Some(name) = name {
+        if !bank::valid(name) {
+            return Err("Use a shorter, single-line profile name.".into());
+        }
+        pair[0][43] = 1;
+        pair[0][44..44 + name.len()].copy_from_slice(name.as_bytes());
+        let mut token = crc32fast::Hasher::new();
+        for page in &pair {
+            token.update(&page[11..]);
+        }
+        let token = token.finalize().to_le_bytes();
+        for page in &mut pair {
+            page[3..7].copy_from_slice(&token);
+        }
+    }
+    Ok(pair)
+}
+
+fn write_slot(
+    d: &HidDevice,
+    p: Settings,
+    slot: u8,
+    rev: u32,
+    name: Option<&str>,
+) -> Result<(), String> {
+    let pair = slot_pages(p, slot, rev, name)?;
+    for page in pair {
         d.send_feature_report(&page).map_err(|e| e.to_string())?;
     }
     let a = read_page(d, BASE)?;
@@ -139,6 +180,29 @@ fn write_slot(d: &HidDevice, p: Settings, slot: u8, rev: u32) -> Result<(), Stri
         || decode_slot(&a, &read_page(d, EXTRA)?) != Some(p)
     {
         return Err("Slot changed or write rejected. Check the active slot and try again.".into());
+    }
+    if let Some(name) = name {
+        let report = read_page(d, bank::REPORT)?;
+        if report[..3] != a[..3]
+            || revision(&report) != revision(&a)
+            || bank::names(&report)?[slot as usize] != name
+        {
+            return Err("Check the slot name. The receiver changed during verification.".into());
+        }
+    }
+    Ok(())
+}
+
+fn manage(d: &HidDevice, s: &Snapshot, c: bank::Change) -> Result<(), String> {
+    let (b, active, occupied, names) = c.prepare(s)?;
+    d.send_feature_report(&b).map_err(|e| e.to_string())?;
+    let reply = read_page(d, bank::REPORT)?;
+    if revision(&reply) != s.revision.wrapping_add(1)
+        || reply[1] != active
+        || reply[2] != occupied
+        || bank::names(&reply)? != names
+    {
+        return Err("Couldn’t verify this change. Check the receiver slots.".into());
     }
     Ok(())
 }
@@ -156,11 +220,55 @@ fn write(d: &HidDevice, p: Settings) -> Result<(), String> {
     }
     Ok(())
 }
-fn open() -> Result<Option<HidDevice>, String> {
-    let api = HidApi::new().map_err(|e| e.to_string())?;
-    #[cfg(target_os = "macos")]
-    api.set_open_exclusive(false);
-    let mut it = api.device_list().filter(|d| {
+// Every bridge uses the same USB serial. DS4 feature 12 carries the board's
+// unique Bluetooth address, including on Linux where HID_UNIQ is replaced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Receiver(pub [u8; 6]);
+impl Receiver {
+    pub fn label(self) -> String {
+        self.0.iter().rev().map(|b| format!("{b:02X}")).collect()
+    }
+}
+
+// Use the existing idle discovery cadence. Also recheck immediately before
+// taking any action on a board that was selected automatically.
+const DISCOVERY: Duration = Duration::from_millis(500);
+enum Route {
+    Automatic(Option<Receiver>),
+    Choose,
+    Selected(Receiver),
+}
+impl Route {
+    fn unambiguous(&mut self, found: usize) -> bool {
+        if matches!(self, Self::Selected(_)) {
+            return true;
+        }
+        if found > 1 {
+            *self = Self::Choose;
+        }
+        found == 1 && matches!(self, Self::Automatic(_))
+    }
+    fn pick(&mut self, ids: &[Receiver], failed: bool) -> Option<usize> {
+        // One board can be temporarily unreadable during enumeration. A
+        // successful retry is still unambiguous if no other board was seen.
+        if failed && !ids.is_empty() && !matches!(self, Self::Selected(_)) {
+            *self = Self::Choose;
+        }
+        if !self.unambiguous(ids.len()) {
+            return None;
+        }
+        match *self {
+            Self::Selected(id) | Self::Automatic(Some(id)) => ids.iter().position(|v| *v == id),
+            Self::Automatic(None) => {
+                *self = Self::Automatic(Some(ids[0]));
+                Some(0)
+            }
+            Self::Choose => None,
+        }
+    }
+}
+fn bridges(api: &HidApi) -> impl Iterator<Item = &hidapi::DeviceInfo> {
+    api.device_list().filter(|d| {
         d.vendor_id() == 0x54c
             && d.product_id() == 0x9cc
             && d.product_string() == Some("S3 DualShock 3 Bridge")
@@ -168,14 +276,62 @@ fn open() -> Result<Option<HidDevice>, String> {
             // adapter address. Match the USB manufacturer in that case.
             && (d.serial_number() == Some("DS3-BR-01")
                 || (cfg!(target_os="linux") && d.manufacturer_string()==Some("S3 Lab")))
-    });
-    let Some(info) = it.next() else {
+    })
+}
+fn identify(api: &HidApi, info: &hidapi::DeviceInfo) -> Result<(Receiver, HidDevice), String> {
+    let d = info.open_device(api).map_err(|e| e.to_string())?;
+    let mut b = [0; 61];
+    b[0] = 0x12;
+    if d.get_feature_report(&mut b).map_err(|e| e.to_string())? < 7
+        || b[0] != 0x12
+        || b[1..7] == [0; 6]
+        || b[1..7] == [255; 6]
+    {
+        return Err("Cannot identify receiver. Reconnect one board.".into());
+    }
+    Ok((Receiver(b[1..7].try_into().unwrap()), d))
+}
+fn open(link: &Link, route: &mut Route) -> Result<Option<HidDevice>, String> {
+    let api = HidApi::new().map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    api.set_open_exclusive(false);
+    let mut ids = Vec::new();
+    let mut devices = Vec::new();
+    let mut failure = None;
+    for info in bridges(&api) {
+        let (id, d) = match identify(&api, info) {
+            Ok(pair) => pair,
+            Err(e) => {
+                failure = Some(e);
+                continue;
+            }
+        };
+        if ids.contains(&id) {
+            return Err("Duplicate receiver identity. Connect one board.".into());
+        }
+        ids.push(id);
+        devices.push(d);
+    }
+    let mut s = link.lock().unwrap();
+    s.receivers = ids;
+    s.rescan = false;
+    s.error.clear();
+    if let Some(next) = s.select.take() {
+        *route = Route::Selected(next);
+    }
+    let Some(i) = route.pick(&s.receivers, failure.is_some()) else {
+        s.error = match (failure, s.receivers.is_empty()) {
+            (Some(e), true) => e,
+            (Some(_), false) => {
+                "One receiver is unavailable. Choose a board in Profile manager.".into()
+            }
+            (None, false) => "Choose a receiver in Profile manager.".into(),
+            _ => String::new(),
+        };
         return Ok(None);
     };
-    if it.next().is_some() {
-        return Err("Connect one S3 bridge".into());
-    }
-    info.open_device(&api).map(Some).map_err(|e| e.to_string())
+    s.receiver = Some(s.receivers[i]);
+    Ok(Some(devices.swap_remove(i)))
 }
 fn set_delivery(d: &HidDevice, mode: u8) -> Result<(), String> {
     let mut packet = [0u8; 33];
@@ -186,8 +342,9 @@ fn set_delivery(d: &HidDevice, mode: u8) -> Result<(), String> {
     }
     Ok(())
 }
-fn session(link: &Link) -> Result<(), String> {
-    let Some(d) = open()? else { return Ok(()) };
+fn session(link: &Link, d: HidDevice, route: &mut Route) -> Result<(), String> {
+    let mut discovery = Instant::now();
+    let mut names = bank::Names::default();
     let mut active = current(&d)?;
     let mut last_revision = None;
     // D9 GET previously returned zero padding. Probe once per connection.
@@ -196,9 +353,38 @@ fn session(link: &Link) -> Result<(), String> {
     // Keep the indicator responsive even when the Studio window is minimized.
     #[cfg(target_os = "macos")]
     let mut overlay = crate::overlay::Indicator::default();
+    let mut result = None;
     loop {
         let mut data = read(&d, 0xd4)?;
-        let delivery = link.lock().unwrap().delivery_request.take();
+        let (change, delivery, request, name) = {
+            let mut s = link.lock().unwrap();
+            if (s.rescan || s.select.is_some()) && !s.applying && s.delivery_request.is_none() {
+                return Ok(());
+            }
+            (
+                s.change.take().map(|c| (s.clone(), c)),
+                s.delivery_request.take(),
+                s.request.take(),
+                std::mem::take(&mut s.apply_name),
+            )
+        };
+        let writing = change.is_some() || delivery.is_some() || request.is_some();
+        if matches!(route, Route::Automatic(_))
+            && (writing || (result.is_none() && discovery.elapsed() >= DISCOVERY))
+        {
+            let api = HidApi::new().map_err(|e| e.to_string())?;
+            if !route.unambiguous(bridges(&api).count()) {
+                return Ok(());
+            }
+            discovery = Instant::now();
+        }
+        if let Some((state, c)) = change {
+            result = Some(if data[1] == 1 {
+                manage(&d, &state, c)
+            } else {
+                Err("Controller disconnected".into())
+            });
+        }
         if let Some(mode) = delivery {
             let result = if data[1] == 1 && matches!(data[29], 1 | 2) && matches!(mode, 1 | 2) {
                 set_delivery(&d, mode)
@@ -208,28 +394,27 @@ fn session(link: &Link) -> Result<(), String> {
             data = read(&d, 0xd4)?;
             link.lock().unwrap().delivery_result = result.err().unwrap_or_default();
         }
-        let request = link.lock().unwrap().request.take();
         if let Some((p, slot, rev)) = request {
-            let result = if !compatible(&p, &data, turbo_caps) {
+            result = Some(if !compatible(&p, &data, turbo_caps) {
                 Err("Update receiver firmware to use these settings.".into())
             } else if data[1] == 1 {
                 if turbo_caps & 4 != 0 {
-                    write_slot(&d, p, slot, rev)
+                    write_slot(
+                        &d,
+                        p,
+                        slot,
+                        rev,
+                        (turbo_caps & 8 != 0).then_some(name.as_str()),
+                    )
                 } else {
                     write(&d, p)
                 }
             } else {
                 Err("Controller disconnected".into())
-            };
+            });
             if turbo_caps & 4 == 0 {
                 active = current(&d)?;
             }
-            let mut s = link.lock().unwrap();
-            s.applying = false;
-            s.message = match result {
-                Ok(()) => "Applied and verified".into(),
-                Err(e) => e,
-            };
         } else if turbo_caps & 4 == 0 && check.elapsed() >= Duration::from_secs(1) {
             active = current(&d)?;
             check = Instant::now();
@@ -244,12 +429,31 @@ fn session(link: &Link) -> Result<(), String> {
                     continue;
                 }
                 active = decode_slot(&info, &extra).ok_or("Unsupported receiver slot format")?;
+                if turbo_caps & 8 != 0 {
+                    let labels = read_page(&d, bank::REPORT)?;
+                    if revision(&labels) != revision(&info) {
+                        continue;
+                    }
+                    if labels[..3] != info[..3] {
+                        return Err("Inconsistent receiver bank.".into());
+                    }
+                    names = bank::names(&labels)?;
+                }
                 last_revision = Some(revision(&info));
                 data = read(&d, 0xd4)?;
             }
         }
         {
             let mut s = link.lock().unwrap();
+            if let Some(result) = result.take() {
+                s.applying = false;
+                s.message = result
+                    .err()
+                    .unwrap_or_else(|| "Applied and verified".into());
+            }
+            if s.names != names {
+                s.names.clone_from(&names);
+            }
             s.slot = info[1];
             s.occupied = info[2];
             s.shifted = info[3] != 0;
@@ -269,14 +473,29 @@ fn session(link: &Link) -> Result<(), String> {
 pub fn monitor() -> Link {
     let shared = Link::default();
     let link = shared.clone();
-    std::thread::spawn(move || loop {
-        let error = session(&link).err().unwrap_or_default();
-        *link.lock().unwrap() = Snapshot {
-            error,
-            ..Default::default()
-        };
-        // Idle discovery at 2 Hz avoids repeated USB enumeration per frame.
-        std::thread::sleep(Duration::from_millis(500));
+    std::thread::spawn(move || {
+        let mut route = Route::Automatic(None);
+        loop {
+            let error = match open(&link, &mut route) {
+                Ok(Some(d)) => session(&link, d, &mut route).err(),
+                Ok(None) => {
+                    std::thread::sleep(DISCOVERY);
+                    continue;
+                }
+                Err(e) => Some(e),
+            };
+            {
+                let mut s = link.lock().unwrap();
+                *s = Snapshot {
+                    session: s.session.wrapping_add(1),
+                    select: s.select,
+                    error: error.unwrap_or_default(),
+                    ..Default::default()
+                };
+            }
+            // Idle discovery at 2 Hz avoids repeated USB enumeration per frame.
+            std::thread::sleep(DISCOVERY);
+        }
     });
     shared
 }
@@ -311,6 +530,16 @@ mod tests {
         assert!(compatible(&p, &[0; 32], 7));
         p.extra.shift = 10;
         assert!(!compatible(&p, &[0; 32], 7));
+    }
+    #[test]
+    fn label_is_bound_to_the_transaction() {
+        let p = Settings::default();
+        let a = slot_pages(p, 1, 7, Some("Racing")).unwrap();
+        let b = slot_pages(p, 1, 7, Some("Shooter")).unwrap();
+        assert_eq!(&a[0][43..50], b"\x01Racing");
+        assert_eq!(a[0][1..11], a[1][1..11]);
+        assert_ne!(a[0][3..7], b[1][3..7]);
+        assert_eq!(slot_pages(p, 1, 7, None).unwrap(), pages(p, 1, 7));
     }
     #[test]
     fn live_shortcut_state_is_separate_from_saved_rate() {
@@ -411,4 +640,25 @@ mod tests {
         s.active = None;
         assert!(!s.live());
     }
+}
+
+#[test]
+fn receiver_selection_never_falls_through_to_another_player() {
+    let a = Receiver([1; 6]);
+    let b = Receiver([2; 6]);
+    let mut retry = Route::Automatic(None);
+    assert_eq!(retry.pick(&[], true), None);
+    assert_eq!(retry.pick(&[a], false), Some(0));
+    let mut auto = Route::Automatic(None);
+    assert_eq!(auto.pick(&[b], false), Some(0));
+    assert!(!auto.unambiguous(2));
+    assert_eq!(auto.pick(&[b, a], false), None);
+    assert_eq!(auto.pick(&[a], false), None);
+    let mut explicit = Route::Selected(b);
+    assert!(explicit.unambiguous(2));
+    assert_eq!(explicit.pick(&[a, b], false), Some(1));
+    assert_eq!(explicit.pick(&[a], false), None);
+    assert_eq!(explicit.pick(&[b], true), Some(0));
+    assert_eq!(Route::Automatic(None).pick(&[a], true), None);
+    assert_eq!(Route::Automatic(None).pick(&[a, b], false), None);
 }

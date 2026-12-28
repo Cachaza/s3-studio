@@ -21,6 +21,22 @@ You can also choose a local profile and pick a destination in the **Slot** menu 
 
 Studio asks before replacing different settings in an occupied slot. The monitor shows the active slot. Your local draft stays selected when you switch on the controller. Use **Profile options → Load receiver settings** to copy the active slot into the selected local profile. Power off the pad before disconnecting USB to save the bank. Slot changes reset temporary Turbo adjustments and toggles. If you downgrade to v0.2, the old receiver profile returns. A later upgrade restores the slot bank, ignoring edits made on v0.2. When shortcuts are available, a short solo PS press reaches the game on release.
 
+### Manage slots and share profiles
+
+Open **Profile manager**. On a receiver with slot management, **Manage** lets you rename, activate, move, swap, copy or clear a slot. Review the action and confirm it. A copy needs an empty destination. Clearing the active slot selects the first remaining profile. You can’t clear the last profile. Any receiver edit resets held toggles and temporary Turbo changes. Turn off the controller before unplugging the receiver to save.
+
+Names have 16 bytes of space on the receiver. Applying a local profile uses the part of its name that fits, keeping whole UTF-8 characters. Rename a slot to set a shorter label. When you switch, the Mac overlay shows the slot and its name if available, even with Turbo off. The first v0.3 firmware supports switching and slot numbers but lacks name storage and management commands.
+
+**Share a profile** saves a JSON file in Downloads or copies the same text to the clipboard. It includes the selected local profile and its calibration. Check the name before sharing. Receiver addresses, pairing backups and other profiles stay private. To share settings that exist only on the receiver, first create a new local profile, activate the desired slot and use **Profile options → Load receiver settings**.
+
+Drop a file into the manager or paste the JSON, then choose **Import and review**. Studio adds a local copy with a unique name. Check stick calibration and mappings on your own pad before applying the copy.
+
+### Choose a receiver
+
+For a second player, use another S3 and DS3. Install and pair one set at a time. Start both controllers and use **Profile manager → Find receivers**. Choose the board by its Bluetooth address. The monitor, edits and Mac overlay follow that board. If you connect another pad later, choose **Find receivers** again. If a second receiver appears after Studio selected the first one automatically, Studio pauses edits until you choose a board. An explicit selection stays in effect until you change it or quit Studio. The installer still requires a single setup target.
+
+In a simulated USB session, Studio paused when a second board arrived, sent a timing change only to the selected board and waited for that board after it disconnected. It reconnected when the board returned, even with the other one unavailable. Two-player gameplay on real hardware is unverified. Three slots hold settings for one pad.
+
 ### Compare physical input and game output
 
 Amber marks show physical controls. Blue shows what the receiver sends. A pin marks a toggled button that is still held. The monitor follows the applied profile. Trigger previews use the draft so you can test thresholds before applying.
