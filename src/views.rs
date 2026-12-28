@@ -1,4 +1,4 @@
-use crate::{device::Snapshot, model::*, pad};
+use crate::{device::Snapshot, diag, model::*, pad};
 use eframe::egui::*;
 use std::ops::RangeInclusive;
 
@@ -698,6 +698,12 @@ pub fn page(ui: &mut Ui, n: usize, p: &mut Settings, s: &Snapshot) {
 
 /// Card padding, header and both captions around the drawing, in points.
 const MONITOR_CHROME: f32 = 146.;
+/// Additional chrome for the live diagnostics summary row.
+const DIAG_BAR_CHROME: f32 = 44.;
+/// Additional chrome when the diagnostics details drawer is expanded.
+const DIAG_DETAILS_CHROME: f32 = 136.;
+/// Minimum height at which the pad silhouette's 11 pt labels stay unclipped above details.
+const MIN_PAD_WITH_DIAG: f32 = 138.;
 /// Room for calibration, a full stick card and its note beneath a stacked monitor.
 const SETTINGS_ROOM: f32 = 590.;
 const GAP: f32 = 16.;
@@ -705,17 +711,25 @@ const GAP: f32 = 16.;
 /// Shows physical input over the receiver's applied report, independent of the
 /// draft profile.
 /// The card takes the available width and at most `max_height`.
-pub fn monitor(ui: &mut Ui, s: &Snapshot, max_height: f32) -> bool {
+pub fn monitor(ui: &mut Ui, s: &Snapshot, max_height: f32, diag_open: &mut bool) -> bool {
     let hint = crate::guide::slot_hint(s);
     // Allow one text row and the usual row gap for the profile shortcut.
-    let max_height = max_height - if hint.is_some() { 30. } else { 0. };
+    let hint_h = if hint.is_some() { 30. } else { 0. };
+    let live = s.live();
+    let diag_h = if live {
+        DIAG_BAR_CHROME + if *diag_open { DIAG_DETAILS_CHROME } else { 0. }
+    } else {
+        0.
+    };
+    let pad_budget = max_height - MONITOR_CHROME - hint_h - diag_h;
+    let show_pad = !live || !*diag_open || pad_budget >= MIN_PAD_WITH_DIAG;
     let mut open = false;
     card().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             title(ui, "Controller monitor");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let (state, dot) = if s.live() {
+                let (state, dot) = if live {
                     ("Live output", MINT)
                 } else if s.active.is_some() {
                     ("Waiting for PS", BLUE)
@@ -727,14 +741,14 @@ pub fn monitor(ui: &mut Ui, s: &Snapshot, max_height: f32) -> bool {
                 ui.painter().circle_filled(r.center(), 4., dot);
             });
         });
-        let width = ui.available_width();
-        let height = (width * pad::SIZE.y / pad::SIZE.x)
-            .min(max_height - MONITOR_CHROME)
-            .max(0.);
-        let (r, resp) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-        resp.widget_info(|| WidgetInfo::labeled(WidgetType::Image, true, pad::describe(s)));
-        pad::draw(ui.painter(), r, s);
-        if !s.live() {
+        if show_pad {
+            let width = ui.available_width();
+            let height = (width * pad::SIZE.y / pad::SIZE.x).min(pad_budget).max(0.);
+            let (r, resp) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+            resp.widget_info(|| WidgetInfo::labeled(WidgetType::Image, true, pad::describe(s)));
+            pad::draw(ui.painter(), r, s);
+        }
+        if !live {
             // Reserve the second row so the drawing keeps its size on connect.
             ui.vertical_centered(|ui| {
                 ui.set_min_height(50.);
@@ -760,13 +774,24 @@ pub fn monitor(ui: &mut Ui, s: &Snapshot, max_height: f32) -> bool {
         if let Some(hint) = hint {
             open = ui.link(txt(hint, 14., BLUE)).clicked();
         }
+        diag::bar(ui, &s.diag, diag_open);
+        if *diag_open {
+            diag::details(ui, &s.diag);
+        }
     });
     open
 }
 
 /// Settings scroll while the monitor stays in view: above them in a tall
 /// window, beside them otherwise.
-pub fn workspace(ui: &mut Ui, tab: usize, p: &mut Settings, s: &Snapshot, enabled: bool) -> bool {
+pub fn workspace(
+    ui: &mut Ui,
+    tab: usize,
+    p: &mut Settings,
+    s: &Snapshot,
+    enabled: bool,
+    diag_open: &mut bool,
+) -> bool {
     let area = ui.available_rect_before_wrap();
     let mut settings = |ui: &mut Ui| {
         ScrollArea::vertical()
@@ -778,7 +803,7 @@ pub fn workspace(ui: &mut Ui, tab: usize, p: &mut Settings, s: &Snapshot, enable
     };
     // At 1.2 the stacked monitor still gets a useful height at minimum width.
     if area.height() > area.width() * 1.2 {
-        let open = monitor(ui, s, area.height() - SETTINGS_ROOM - GAP);
+        let open = monitor(ui, s, area.height() - SETTINGS_ROOM - GAP, diag_open);
         ui.add_space(GAP - ui.spacing().item_spacing.y);
         settings(ui);
         open
@@ -787,7 +812,7 @@ pub fn workspace(ui: &mut Ui, tab: usize, p: &mut Settings, s: &Snapshot, enable
         let left = area.with_max_x(split - GAP);
         ui.scope_builder(UiBuilder::new().max_rect(left), &mut settings);
         ui.scope_builder(UiBuilder::new().max_rect(area.with_min_x(split)), |ui| {
-            monitor(ui, s, area.height())
+            monitor(ui, s, area.height(), diag_open)
         })
         .inner
     }
@@ -798,7 +823,7 @@ mod tests {
     use super::*;
 
     /// Lays out the workspace headlessly and returns its area and used bounds.
-    fn lay_out(size: Vec2, tab: usize, s: &Snapshot) -> (Rect, Rect) {
+    fn lay_out(size: Vec2, tab: usize, s: &Snapshot, mut diag_open: bool) -> (Rect, Rect) {
         let ctx = Context::default();
         theme(&ctx);
         let mut found = (Rect::NOTHING, Rect::NOTHING);
@@ -811,7 +836,7 @@ mod tests {
             let _ = ctx.run(input, |ctx| {
                 CentralPanel::default().frame(Frame::new()).show(ctx, |ui| {
                     let area = ui.max_rect();
-                    workspace(ui, tab, &mut Settings::default(), s, true);
+                    workspace(ui, tab, &mut Settings::default(), s, true, &mut diag_open);
                     found = (area, ui.min_rect());
                 });
             });
@@ -1005,18 +1030,122 @@ mod tests {
         live.data[1] = 1;
         live.turbo_caps = 7;
         live.latched = 0x0f3f;
+        live.diag = diag::Diagnostics {
+            health: diag::LinkHealth::Good,
+            reason: "Steady wireless link",
+            has_timing: true,
+            has_d0: true,
+            has_d1: true,
+            rate_hz: Some(44.4),
+            median_interval_ms: Some(22.5),
+            jitter_ms: Some(1.3),
+            max_interval_ms: Some(25.0),
+            observed_intervals: 120,
+            window_reports: 132,
+            skipped_samples: 12,
+            crc_total: Some(23),
+            crc_recent: Some(3),
+            crc_per_sec: Some(1.0),
+            late_total: Some(0),
+            late_recent: Some(0),
+            temp_c: Some(41.2),
+            stalled: false,
+            recent_intervals_us: vec![22_500; 32],
+        };
         // Workspace sizes for the minimum, default and tall windows, after
         // removing the sidebar, header and footer.
         for size in [vec2(712., 340.), vec2(812., 460.), vec2(712., 1120.)] {
             for tab in 0..6 {
                 for s in [&live, &Snapshot::default()] {
-                    let (area, used) = lay_out(size, tab, s);
-                    assert!(
-                        area.expand(1.).contains_rect(used),
-                        "{size:?} tab {tab}: {used:?}"
-                    );
+                    for diag_open in [false, true] {
+                        let (area, used) = lay_out(size, tab, s, diag_open);
+                        assert!(
+                            area.expand(1.).contains_rect(used),
+                            "{size:?} tab {tab} diag_open={diag_open}: {used:?}"
+                        );
+                    }
                 }
             }
         }
+    }
+
+    #[test]
+    fn diagnostics_drawer_toggles_from_monitor_bar() {
+        let ctx = Context::default();
+        theme(&ctx);
+        let mut s = Snapshot {
+            active: Some(Settings::default()),
+            ..Snapshot::default()
+        };
+        s.data[1] = 1;
+        s.diag = diag::Diagnostics {
+            health: diag::LinkHealth::Fair,
+            reason: "Elevated interval jitter",
+            has_timing: true,
+            has_d0: true,
+            has_d1: true,
+            rate_hz: Some(43.2),
+            median_interval_ms: Some(22.5),
+            jitter_ms: Some(7.5),
+            max_interval_ms: Some(32.5),
+            observed_intervals: 24,
+            window_reports: 120,
+            skipped_samples: 96,
+            crc_total: Some(14),
+            crc_recent: Some(6),
+            crc_per_sec: Some(2.0),
+            late_total: Some(0),
+            late_recent: Some(0),
+            temp_c: Some(42.0),
+            stalled: false,
+            recent_intervals_us: vec![22_500, 30_000, 22_500, 22_500],
+        };
+        let mut diag_open = false;
+        let run = |events, open: &mut bool| {
+            ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(812., 460.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    CentralPanel::default().frame(Frame::new()).show(ctx, |ui| {
+                        workspace(ui, 0, &mut Settings::default(), &s, true, open);
+                    });
+                },
+            )
+        };
+        run(vec![], &mut diag_open);
+        let out = run(vec![], &mut diag_open);
+        let pos = out
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                Shape::Text(t) if t.galley.text() == "Details" => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .expect("Details toggle should be visible");
+        for pressed in [true, false] {
+            run(
+                vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+                &mut diag_open,
+            );
+        }
+        assert!(diag_open, "Clicking Details expands diagnostics");
+        let expanded = run(vec![], &mut diag_open);
+        assert!(expanded.shapes.iter().any(|shape| matches!(
+            &shape.shape,
+            Shape::Text(t) if t.galley.text() == "Jitter (p95)"
+        )));
     }
 }

@@ -1,4 +1,5 @@
 use crate::bank;
+use crate::diag::{self, Diagnostics};
 use crate::model::{Extra, Settings, TurboButton};
 use hidapi::{HidApi, HidDevice};
 use std::sync::{Arc, Mutex};
@@ -28,6 +29,8 @@ pub struct Snapshot {
     pub request: Option<(Settings, u8, u32)>,
     pub delivery_request: Option<u8>,
     pub delivery_result: String,
+    pub diag: Diagnostics,
+    pub diag_detail: bool,
 }
 pub fn compatible(settings: &Settings, data: &[u8; 32], turbo_caps: u8) -> bool {
     if settings.problem().is_some() || (settings.extra != Extra::default() && turbo_caps & 4 == 0) {
@@ -84,6 +87,38 @@ fn read(d: &HidDevice, id: u8) -> Result<[u8; 32], String> {
     }
     Ok(b[1..33].try_into().unwrap())
 }
+fn read_feature(d: &HidDevice, id: u8, min_payload: usize) -> Option<[u8; 60]> {
+    let mut b = [0u8; 61];
+    b[0] = id;
+    let n = d.get_feature_report(&mut b).ok()?;
+    if n < min_payload + 1 || b[0] != id {
+        return None;
+    }
+    Some(b[1..].try_into().unwrap())
+}
+
+// Stop probing an unsupported optional diagnostic feature after a few failed
+// reads so older or experimental firmwares see no extra EP0 traffic.
+struct FeatureProbe {
+    failures: u8,
+}
+impl FeatureProbe {
+    const LIMIT: u8 = 3;
+    fn new() -> Self {
+        Self { failures: 0 }
+    }
+    fn enabled(&self) -> bool {
+        self.failures < Self::LIMIT
+    }
+    fn record(&mut self, ok: bool) {
+        if ok {
+            self.failures = 0;
+        } else {
+            self.failures = self.failures.saturating_add(1);
+        }
+    }
+}
+
 const BASE: u8 = 0xda;
 const EXTRA: u8 = 0xdb;
 type Page = [u8; 60];
@@ -350,13 +385,20 @@ fn session(link: &Link, d: HidDevice, route: &mut Route) -> Result<(), String> {
     // D9 GET previously returned zero padding. Probe once per connection.
     let turbo_caps = read(&d, 0xd9).map_or(0, |b| b[2]);
     let mut check = Instant::now();
+    let mut diag_tracker = diag::Tracker::default();
+    let mut d7_probe = FeatureProbe::new();
+    let mut d0_probe = FeatureProbe::new();
+    let mut d1_probe = FeatureProbe::new();
+    // Force an immediate first read once the controller goes live.
+    let mut last_d7: Option<Instant> = None;
+    let mut last_stats: Option<Instant> = None;
     // Keep the indicator responsive even when the Studio window is minimized.
     #[cfg(target_os = "macos")]
     let mut overlay = crate::overlay::Indicator::default();
     let mut result = None;
     loop {
         let mut data = read(&d, 0xd4)?;
-        let (change, delivery, request, name) = {
+        let (change, delivery, request, name, diag_detail) = {
             let mut s = link.lock().unwrap();
             if (s.rescan || s.select.is_some()) && !s.applying && s.delivery_request.is_none() {
                 return Ok(());
@@ -366,6 +408,7 @@ fn session(link: &Link, d: HidDevice, route: &mut Route) -> Result<(), String> {
                 s.delivery_request.take(),
                 s.request.take(),
                 std::mem::take(&mut s.apply_name),
+                s.diag_detail,
             )
         };
         let writing = change.is_some() || delivery.is_some() || request.is_some();
@@ -443,6 +486,54 @@ fn session(link: &Link, d: HidDevice, route: &mut Route) -> Result<(), String> {
                 data = read(&d, 0xd4)?;
             }
         }
+        let now = Instant::now();
+        let live = data[1] == 1;
+        if !live {
+            diag_tracker.reset();
+            last_d7 = None;
+            last_stats = None;
+        } else if !writing {
+            // Never read diagnostic reports on ticks that write settings, and
+            // match firmware cadences (D7 holds 3 samples ~67.5 ms; D0/D1 refresh
+            // every 250 ms) to keep USB load minimal and RF load zero.
+            let d7_period = Duration::from_millis(if diag_detail { 66 } else { 250 });
+            let stat_period = Duration::from_millis(if diag_detail { 250 } else { 500 });
+            if d7_probe.enabled()
+                && last_d7.is_none_or(|t| now.saturating_duration_since(t) >= d7_period)
+            {
+                let got = read_feature(&d, diag::REPORT_D7, 60);
+                d7_probe.record(got.is_some());
+                if let Some(raw) = got {
+                    diag_tracker.ingest_d7(&diag::decode_d7(&raw), now);
+                }
+                last_d7 = Some(now);
+            }
+            if (d0_probe.enabled() || d1_probe.enabled())
+                && last_stats.is_none_or(|t| now.saturating_duration_since(t) >= stat_period)
+            {
+                let d0 = if d0_probe.enabled() {
+                    let got = read_feature(&d, diag::REPORT_D0, 60);
+                    d0_probe.record(got.is_some());
+                    got.map(|raw| diag::decode_d0(&raw))
+                } else {
+                    None
+                };
+                let d1 = if d1_probe.enabled() {
+                    let got = read_feature(&d, diag::REPORT_D1, 12);
+                    d1_probe.record(got.is_some());
+                    got.map(|raw| diag::decode_d1(raw[..12].try_into().unwrap()))
+                } else {
+                    None
+                };
+                diag_tracker.ingest_counters(d0, d1, now);
+                last_stats = Some(now);
+            }
+            if !d7_probe.enabled() {
+                let mapped = u32::from_le_bytes(data[25..29].try_into().unwrap());
+                diag_tracker.ingest_d4_mapped(mapped, now);
+            }
+        }
+        let diag_snapshot = diag_tracker.snapshot(live, now);
         {
             let mut s = link.lock().unwrap();
             if let Some(result) = result.take() {
@@ -462,8 +553,9 @@ fn session(link: &Link, d: HidDevice, route: &mut Route) -> Result<(), String> {
             s.active = Some(active);
             s.turbo_caps = turbo_caps;
             s.data = data;
+            s.diag = diag_snapshot;
             #[cfg(target_os = "macos")]
-            overlay.update(&s, Instant::now());
+            overlay.update(&s, now);
             s.error.clear();
         }
         // One status snapshot per wireless report, independent of UI rendering.
@@ -489,6 +581,7 @@ pub fn monitor() -> Link {
                 *s = Snapshot {
                     session: s.session.wrapping_add(1),
                     select: s.select,
+                    diag_detail: s.diag_detail,
                     error: error.unwrap_or_default(),
                     ..Default::default()
                 };
@@ -623,6 +716,20 @@ mod tests {
         };
         assert!(!compatible(&r1, &data, 0));
         assert!(compatible(&r1, &data, 2));
+    }
+    #[test]
+    fn feature_probe_backs_off_after_repeated_failures() {
+        let mut p = FeatureProbe::new();
+        assert!(p.enabled());
+        p.record(false);
+        p.record(false);
+        assert!(p.enabled());
+        p.record(true);
+        assert!(p.enabled());
+        for _ in 0..FeatureProbe::LIMIT {
+            p.record(false);
+        }
+        assert!(!p.enabled());
     }
     #[test]
     fn usb_presence_alone_does_not_mean_connected() {

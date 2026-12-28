@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod bank;
 mod device;
+mod diag;
 mod guide;
 mod manager;
 mod model;
@@ -46,6 +47,7 @@ struct Studio {
     link: Link,
     lib: Library,
     tab: usize,
+    diag_open: bool,
     target: Option<u8>,
     dialog: Option<Dialog>,
     name: String,
@@ -71,6 +73,7 @@ impl Studio {
             link: device::monitor(),
             lib,
             tab: 0,
+            diag_open: false,
             target: None,
             dialog: None,
             name: String::new(),
@@ -684,14 +687,19 @@ impl eframe::App for Studio {
                     }
                 });
                 ui.add_space(6.);
+                let was_open = self.diag_open;
                 if workspace(
                     ui,
                     self.tab,
                     &mut self.lib.profiles[i].settings,
                     s,
                     !self.readonly,
+                    &mut self.diag_open,
                 ) {
                     self.guide = Some(guide::Page::Profiles);
+                }
+                if self.diag_open != was_open {
+                    self.link.lock().unwrap().diag_detail = self.diag_open;
                 }
             });
         self.dialog(ctx, s);

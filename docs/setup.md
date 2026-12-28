@@ -42,6 +42,16 @@ With the wireless pad connected, open **Receiver setup → Input timing**. Choos
 
 Studio reads back the active mode. The switch leaves your game profile alone. Power down the controller before unplugging the board so it can save the choice. Older receiver firmware leaves these controls disabled. Switching modes does not change the firmware version.
 
+## Check the wireless connection
+
+In the development build, connect the pad and choose **Controller monitor → Details**. Let the graph fill for three seconds. Compare the same game and controller position with each timing mode.
+
+* **Report rate** counts complete wireless inputs. This DS3 usually delivers about 44 per second, roughly 22.5 ms apart. Sending changed controls early can help even when that rate stays the same.
+* **Jitter** shows how far report intervals vary from the median. The p95 value covers 95% of the consecutive intervals Studio observed. The longest observed gap can be larger.
+* **CRC / weak** counts packets the receiver asked the controller to repeat. A retry can succeed before you notice it. **Late replies** count missed radio deadlines.
+
+The link rating is an estimate based on those readings. It cannot measure the time between pressing a button and seeing the game respond. With older firmware you may see only the report rate. If the graph shows repeated spikes, try moving the controller closer to the receiver and compare the same movement again.
+
 ## Recovery
 
 Backups are grouped by the board’s native USB serial under the following folders.

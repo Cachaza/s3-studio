@@ -19,6 +19,15 @@ D9 reads and writes delivery mode. Byte 0 is version 1 and byte 1 is 1 or 2. On 
 
 Status polling follows the measured 22 ms wireless interval. The UI repaints at about 30 Hz when connected and checks for devices twice a second while idle. Settings are reread every second so external changes are visible. A 300 ms debounce coalesces local file writes during editing. These UI intervals are estimates independent of the receiver's game input loop.
 
+## Live link diagnostics (read-only)
+
+While the wireless controller is live and no settings write is in flight, Studio optionally reads existing firmware diagnostic feature reports without triggering any RF traffic:
+
+* **D7** (60 bytes): three 20-byte `radio_sample_t` entries (`id`, `first_us`, `accepted_us`, `slot_to_first_us`, `first_type`, `fragments`, `controls_us`). Polled every 250 ms for the compact summary and every 66 ms when details are expanded (matching the 3-entry ring at ~22.5 ms/report). Actual report rate uses `Δid / Δaccepted_us` over a 3 s window so skipped poll samples do not bias the rate; interval jitter (`p95(|Δt - median|)`) uses strictly consecutive report IDs (`id_b == id_a + 1`) so polling gaps never appear as wireless jitter.
+* **D0** (60 bytes) and **D1** (12 bytes): polled every 500 ms (or 250 ms when details are expanded, matching the firmware's 250 ms stats refresh) for baseband CRC/weak-symbol retry counts (`D0` word 14), late radio replies (`D1` word 0) and chip temperature (`D1` word 2). All reads use 61-byte feature buffers for Windows compatibility and back off cleanly if a firmware omits any optional report, falling back to `D4`'s `MAPPED` count for rate when `D7` is absent.
+
+The diagnostic thresholds are estimates for the measured 44.4 Hz pad. A three-second window usually spans 133 reports. Refreshing D7 every three 22 ms monitor ticks in the expanded view covers approximately the three stored samples. USB scheduling can still leave holes. Studio excludes those holes from the jitter calculation. The compact view samples less often to limit USB traffic. After three consecutive failed feature reads, Studio stops polling that feature for this session. This permits a transient failure and a retry before backing off. D4 remains available for an approximate report rate based on the Mac's clock.
+
 ## Onboard profiles in v0.3.0 development builds
 
 D9 GET byte 2 bit 2 advertises DA and DB. Never send these writes without that bit. A receiver with this capability still reads D3 as the active base profile. It accepts a legacy D3 write only if the active extension is at its defaults.
