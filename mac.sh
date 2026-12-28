@@ -17,8 +17,8 @@ cat > "$app/Info.plist" <<PLIST
 <key>CFBundleIdentifier</key><string>$id</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>Studio</string>
-<key>CFBundleVersion</key><string>3</string>
-<key>CFBundleShortVersionString</key><string>0.2.1</string>
+<key>CFBundleVersion</key><string>4</string>
+<key>CFBundleShortVersionString</key><string>0.2.2</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST

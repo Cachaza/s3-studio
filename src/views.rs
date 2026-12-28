@@ -386,14 +386,35 @@ fn buttons(ui: &mut Ui, p: &mut Settings, s: &Snapshot) {
                     });
             });
         });
-        note(
-            ui,
-            "Hold R1 to repeat its mapped button. Release to stop. Use only where allowed.",
-        );
+        if let Some((hz, on)) = s.turbo_state() {
+            let state = if on { "Active" } else { "Paused" };
+            ui.label(
+                txt(
+                    format!("Receiver  ·  {state}  ·  {hz} taps/s"),
+                    15.,
+                    if on { BLUE } else { INK },
+                )
+                .strong(),
+            );
+            note(
+                ui,
+                "Hold PS and tap R1 to pause or resume. LED 2 lights when Turbo is active.",
+            );
+        } else if s.live() && s.data[31] & 2 == 0 && p.r1_hz != 0 {
+            note(
+                ui,
+                "Hold R1 to repeat. Update the receiver to v0.2.2 for the PS + R1 shortcut.",
+            );
+        } else {
+            note(
+                ui,
+                "Apply a rate to repeat while holding R1. Use only where allowed.",
+            );
+        }
     });
     note(
         ui,
-        "Choose what each button sends. PS stays reserved for power and pairing.",
+        "Choose what each button sends. PS stays available for power and pairing.",
     );
     pair(ui, |col, ui| {
         card().show(ui, |ui| {

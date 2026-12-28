@@ -21,6 +21,11 @@ impl Snapshot {
     pub fn live(&self) -> bool {
         self.active.is_some() && self.data[1] == 1
     }
+    // Use the receiver's actual rate, even while editing a different draft.
+    pub fn turbo_state(&self) -> Option<(u8, bool)> {
+        let hz = self.active?.r1_hz;
+        (self.live() && hz != 0 && self.data[31] & 2 != 0).then_some((hz, self.data[31] & 4 != 0))
+    }
     pub fn delivery(&self) -> Option<u8> {
         (self.live() && matches!(self.data[29], 1 | 2)).then_some(self.data[29])
     }
@@ -156,6 +161,28 @@ pub fn monitor() -> Link {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn live_shortcut_state_is_separate_from_saved_rate() {
+        let mut s = Snapshot {
+            active: Some(Settings {
+                r1_hz: 5,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        s.data[1] = 1;
+        s.data[31] = 1;
+        assert_eq!(s.turbo_state(), None); // v0.2.1
+        s.data[31] = 7;
+        assert_eq!(s.turbo_state(), Some((5, true)));
+        s.data[31] = 3;
+        assert_eq!(s.turbo_state(), Some((5, false)));
+        s.data[1] = 0;
+        assert_eq!(s.turbo_state(), None);
+        s.data[1] = 1;
+        s.active = Some(Settings::default());
+        assert_eq!(s.turbo_state(), None);
+    }
     #[test]
     fn turbo_requires_receiver_support() {
         let mut data = [0; 32];

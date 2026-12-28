@@ -24,6 +24,8 @@ Choose **New profile** to copy a preset and make it your own. Remap buttons, tun
 
 **R1 Turbo is off by default** for every preset and existing profile. With Studio and [receiver firmware](https://github.com/Cachaza/esp32-s3-ds3-bridge/releases/latest) v0.2.1 or later, open **Buttons → R1 Turbo**, choose 5, 8 or 10 taps per second and select **Apply to receiver**. Hold R1 to repeat its mapped button and release it to stop. The receiver keeps your choice when you close Studio. Choose **Off** and apply again to restore normal input.
 
+**Pause or resume mid-game.** With a rate applied and firmware v0.2.2 or later, hold **PS** and tap **R1**. LED 1 stays on for the connection. LED 2 lights when Turbo is active. Studio shows the live state under **Buttons**. The rate stays saved across sessions. Reconnecting or applying a profile clears a temporary pause.
+
 Use Turbo only where the game allows repeated inputs. The game controls how often an action can occur.
 
 ## Try it with your controller
