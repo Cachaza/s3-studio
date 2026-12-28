@@ -1,4 +1,4 @@
-# S3 Studio • Use your PS3 controller wirelessly on your computer
+# S3 Studio • Set up your ESP32-S3 wireless gamepad receiver
 
 **Turn one ESP32-S3 into a USB receiver for your DualShock 3.** S3 Studio installs the firmware and pairs the controller. After that, plug in the receiver and press **PS** to play. Studio can stay closed.
 
@@ -7,6 +7,12 @@
 I built this because my PS3 controller wouldn’t connect to my Mac over Bluetooth. The ESP32-S3 handles the Bluetooth connection for the computer. Games see a USB DualShock 4, so you might see PS4 button prompts.
 
 I’ve played wirelessly on an Apple Silicon Mac. Windows and Linux builds are available for testing. [See what’s been verified on each platform](#downloads-and-tests).
+
+## Which controller do you have?
+
+**DualShock 3** is the controller you can pair in Studio today. The receiver works on its own once you’ve set it up. Open Studio again to see what the game receives, tune your controls or update the firmware.
+
+**Xbox Series X/S, Xbox One S with BLE firmware, DualShock 4, DualSense or original Switch Pro?** [Try the experimental receiver builds](https://github.com/Cachaza/esp32-s3-ds3-bridge/tree/controller-lab/controllers). They’re separate source builds for testing basic controls. Only simulated inputs have been tested so far. The Classic build still lacks standard Bluetooth pairing. [Share your results](https://github.com/Cachaza/esp32-s3-ds3-bridge/issues/new) to help bring another controller to Studio.
 
 ## From USB cables to wireless play
 
