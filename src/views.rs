@@ -705,7 +705,11 @@ const GAP: f32 = 16.;
 /// Shows physical input over the receiver's applied report, independent of the
 /// draft profile.
 /// The card takes the available width and at most `max_height`.
-pub fn monitor(ui: &mut Ui, s: &Snapshot, max_height: f32) {
+pub fn monitor(ui: &mut Ui, s: &Snapshot, max_height: f32) -> bool {
+    let hint = crate::guide::slot_hint(s);
+    // Allow one text row and the usual row gap for the profile shortcut.
+    let max_height = max_height - if hint.is_some() { 30. } else { 0. };
+    let mut open = false;
     card().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
@@ -753,12 +757,16 @@ pub fn monitor(ui: &mut Ui, s: &Snapshot, max_height: f32) {
                     .on_hover_text(&text);
             });
         }
+        if let Some(hint) = hint {
+            open = ui.link(txt(hint, 14., BLUE)).clicked();
+        }
     });
+    open
 }
 
 /// Settings scroll while the monitor stays in view: above them in a tall
 /// window, beside them otherwise.
-pub fn workspace(ui: &mut Ui, tab: usize, p: &mut Settings, s: &Snapshot, enabled: bool) {
+pub fn workspace(ui: &mut Ui, tab: usize, p: &mut Settings, s: &Snapshot, enabled: bool) -> bool {
     let area = ui.available_rect_before_wrap();
     let mut settings = |ui: &mut Ui| {
         ScrollArea::vertical()
@@ -770,16 +778,18 @@ pub fn workspace(ui: &mut Ui, tab: usize, p: &mut Settings, s: &Snapshot, enable
     };
     // At 1.2 the stacked monitor still gets a useful height at minimum width.
     if area.height() > area.width() * 1.2 {
-        monitor(ui, s, area.height() - SETTINGS_ROOM - GAP);
+        let open = monitor(ui, s, area.height() - SETTINGS_ROOM - GAP);
         ui.add_space(GAP - ui.spacing().item_spacing.y);
         settings(ui);
+        open
     } else {
         let split = area.right() - area.width() * 0.53;
         let left = area.with_max_x(split - GAP);
         ui.scope_builder(UiBuilder::new().max_rect(left), &mut settings);
         ui.scope_builder(UiBuilder::new().max_rect(area.with_min_x(split)), |ui| {
             monitor(ui, s, area.height())
-        });
+        })
+        .inner
     }
 }
 

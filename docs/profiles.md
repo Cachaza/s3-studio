@@ -15,7 +15,9 @@ The new controls need both development branches. The published v0.2.6 installer 
 
 ### Take three profiles with you
 
-Choose a local profile and pick a destination in the **Slot** menu next to **Profile options**. Choose **Apply to slot**. The first slot starts with your existing settings. Try saving a second profile in slot 2. Once two slots have settings, hold **PS** and tap **Left** or **Right** on the D-pad to switch. Release the D-pad between taps. Empty slots are skipped. This works with Studio closed.
+Open **Quick guide → Profiles** in the sidebar. **F1** toggles the guide, which opens automatically on first launch for new users. With one slot in use, click **Add a second profile to switch in game** under the controller monitor. Choose a local profile, open the suggested empty slot in the editor and review the settings. Nothing changes on the receiver until you choose **Apply to slot**.
+
+You can also choose a local profile and pick a destination in the **Slot** menu next to **Profile options**. Applying activates that slot immediately. Once two slots have settings, hold **PS** and tap **Left** or **Right** on the D-pad to switch. Release the D-pad between taps. Empty slots are skipped. This works with Studio closed.
 
 Studio asks before replacing different settings in an occupied slot. The monitor shows the active slot. Your local draft stays selected when you switch on the controller. Use **Profile options → Load receiver settings** to copy the active slot into the selected local profile. Power off the pad before disconnecting USB to save the bank. Slot changes reset temporary Turbo adjustments and toggles. If you downgrade to v0.2, the old receiver profile returns. A later upgrade restores the slot bank, ignoring edits made on v0.2. When shortcuts are available, a short solo PS press reaches the game on release.
 

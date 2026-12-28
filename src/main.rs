@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod device;
+mod guide;
 mod model;
 #[cfg(target_os = "macos")]
 mod overlay;
@@ -36,6 +37,7 @@ fn needs_replace(s: &Snapshot, slot: u8, draft: model::Settings) -> bool {
 
 struct Studio {
     setup: setup::Setup,
+    guide: Option<guide::Page>,
     link: Link,
     lib: Library,
     tab: usize,
@@ -58,6 +60,7 @@ impl Studio {
         };
         Self {
             setup: setup::Setup::default(),
+            guide: guide::welcome(),
             link: device::monitor(),
             lib,
             tab: 0,
@@ -72,6 +75,39 @@ impl Studio {
     fn persist(&mut self) {
         if self.save.take().is_some() && !self.readonly {
             self.error = self.lib.save().err().unwrap_or_default();
+        }
+    }
+    fn leave_guide(&mut self) {
+        if self.guide.take().is_some() {
+            guide::dismiss();
+        }
+    }
+    fn toggle_guide(&mut self, s: &Snapshot) {
+        if self.guide.is_some() {
+            self.leave_guide();
+        } else {
+            self.navigate(guide::Action::Open(guide::start(s)));
+        }
+    }
+    fn navigate(&mut self, action: guide::Action) {
+        use guide::Action;
+        if !matches!(action, Action::Open(_)) {
+            self.leave_guide();
+        }
+        match action {
+            Action::Open(page) => {
+                self.setup.visible = false;
+                self.guide = Some(page);
+            }
+            Action::Setup => self.setup.open(),
+            Action::Edit(tab) => self.tab = tab,
+            Action::Prepare { profile, slot } => {
+                self.lib.index = profile;
+                self.target = Some(slot);
+                self.tab = 0;
+                self.save = Some(Instant::now());
+            }
+            Action::Close => (),
         }
     }
     fn sidebar(&mut self, ctx: &Context, s: &Snapshot) {
@@ -93,21 +129,23 @@ impl Studio {
                     logo(ui.painter(), r.center());
                     ui.label(txt("S3 Studio", 22., WHITE).strong());
                 });
-                ui.add_space(28.);
+                ui.add_space(18.);
                 ui.horizontal(|ui| {
                     ui.add_space(3.);
                     ui.label(txt("GAME PROFILES", 12., FADE).strong());
                 });
                 ui.spacing_mut().item_spacing.y = 5.;
                 ScrollArea::vertical()
-                    .max_height((ui.available_height() - 236.).max(110.))
+                    // Keep both navigation buttons and the connection status in view.
+                    .max_height((ui.available_height() - 290.).max(96.))
                     .show(ui, |ui| {
                         for (i, p) in self.lib.profiles.iter().enumerate() {
                             let (r, resp) = ui.allocate_exact_size(
                                 vec2(ui.available_width(), 43.),
                                 Sense::click(),
                             );
-                            let on = i == self.lib.index && !self.setup.visible;
+                            let on =
+                                i == self.lib.index && !self.setup.visible && self.guide.is_none();
                             if on || resp.hovered() {
                                 ui.painter().rect_filled(
                                     r,
@@ -154,6 +192,9 @@ impl Studio {
                                 .clicked()
                             {
                                 self.setup.visible = false;
+                                if self.guide.take().is_some() {
+                                    guide::dismiss();
+                                }
                                 self.lib.index = i;
                             }
                         }
@@ -171,6 +212,7 @@ impl Studio {
                     .clicked()
                 {
                     self.setup.visible = false;
+                    self.leave_guide();
                     self.name.clear();
                     self.dialog = Some(Dialog::New);
                 }
@@ -188,7 +230,19 @@ impl Studio {
                     )
                     .clicked()
                 {
-                    self.setup.open();
+                    self.navigate(guide::Action::Setup);
+                }
+                if ui
+                    .add(
+                        Button::new(txt("Quick guide     F1", 14., WHITE))
+                            .fill(if self.guide.is_some() { BLUE } else { INK })
+                            .stroke((1., Color32::from_rgb(68, 81, 105)))
+                            .corner_radius(8)
+                            .min_size(vec2(180., 36.)),
+                    )
+                    .clicked()
+                {
+                    self.toggle_guide(s);
                 }
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                     ui.spacing_mut().item_spacing.y = 9.;
@@ -408,7 +462,25 @@ impl eframe::App for Studio {
         if matches!(self.dialog, Some(Dialog::Import(_) | Dialog::Replace(..))) && !s.live() {
             self.dialog = None;
         }
+        if !self.setup.busy() && self.dialog.is_none() {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F1)) {
+                self.toggle_guide(s);
+            } else if self.guide.is_some()
+                && !ctx.memory(|m| m.any_popup_open())
+                && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+            {
+                self.leave_guide();
+            }
+        }
         self.sidebar(ctx, s);
+        if let Some(page) = self.guide.filter(|_| !self.setup.busy()) {
+            self.persist();
+            views::cancel_calibration(ctx);
+            if let Some(action) = guide::show(ctx, page, s, &self.lib, self.readonly) {
+                self.navigate(action);
+            }
+            return;
+        }
         if self.lib.index != old.index || self.tab != 0 || self.setup.visible {
             views::cancel_calibration(ctx);
         }
@@ -433,7 +505,15 @@ impl eframe::App for Studio {
                 ui.horizontal(|ui| {
                     let name = &self.lib.profiles[i].name;
                     ui.allocate_ui_with_layout(
-                        vec2(ui.available_width() - if s.live() && s.turbo_caps&4!=0 { 350. } else {190.}, 36.),
+                        vec2(
+                            ui.available_width()
+                                - if s.live() && s.turbo_caps & 4 != 0 {
+                                    350.
+                                } else {
+                                    190.
+                                },
+                            36.,
+                        ),
                         Layout::left_to_right(Align::Center),
                         |ui| {
                             ui.add(Label::new(txt(name, 28., INK).strong()).truncate())
@@ -468,18 +548,32 @@ impl eframe::App for Studio {
                                 ui.close_menu();
                             }
                         });
-                        if s.live() && s.turbo_caps&4!=0 {
-                            let label=|n:u8| {
-                                let state=if s.slot==n {"active"} else if s.occupied&(1<<n)!=0 {"saved"} else {"empty"};
-                                format!("Slot {} · {state}",n+1)
+                        if s.live() && s.turbo_caps & 4 != 0 {
+                            let label = |n: u8| {
+                                let state = if s.slot == n {
+                                    "active"
+                                } else if s.occupied & (1 << n) != 0 {
+                                    "saved"
+                                } else {
+                                    "empty"
+                                };
+                                format!("Slot {} · {state}", n + 1)
                             };
-                            ComboBox::from_id_salt("receiver_slot").width(142.)
+                            ComboBox::from_id_salt("receiver_slot")
+                                .width(142.)
                                 .selected_text(label(self.target.unwrap_or(s.slot)))
-                                .show_ui(ui,|ui|{
+                                .show_ui(ui, |ui| {
                                     for n in 0..3 {
-                                        ui.selectable_value(&mut self.target, (n!=s.slot).then_some(n),label(n));
+                                        ui.selectable_value(
+                                            &mut self.target,
+                                            (n != s.slot).then_some(n),
+                                            label(n),
+                                        );
                                     }
-                                    note(ui,"Apply to save and activate. PS + Left or Right cycles saved slots.");
+                                    note(
+                                        ui,
+                                        "Apply activates the slot. Power off the pad to save.",
+                                    );
                                 });
                         }
                     });
@@ -487,14 +581,18 @@ impl eframe::App for Studio {
                 ui.add_space(5.);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 12.;
-                    for (n, item) in ["Sticks", "Triggers", "Motion", "Buttons", "Rumble", "Turbo"]
-                        .iter()
-                        .enumerate()
-                    {
+                    for (n, item) in guide::TABS.iter().enumerate() {
                         let (r, resp) = ui.allocate_exact_size(vec2(84., 36.), Sense::click());
                         let on = self.tab == n;
-                        resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, resp.enabled(), on, *item));
-                        focus_ring(ui,&resp);
+                        resp.widget_info(|| {
+                            WidgetInfo::selected(
+                                WidgetType::SelectableLabel,
+                                resp.enabled(),
+                                on,
+                                *item,
+                            )
+                        });
+                        focus_ring(ui, &resp);
                         let c = if on || resp.hovered() { BLUE } else { MUTE };
                         ui.painter().text(
                             r.center() - vec2(0., 3.),
@@ -513,13 +611,15 @@ impl eframe::App for Studio {
                     }
                 });
                 ui.add_space(6.);
-                workspace(
+                if workspace(
                     ui,
                     self.tab,
                     &mut self.lib.profiles[i].settings,
                     s,
                     !self.readonly,
-                );
+                ) {
+                    self.guide = Some(guide::Page::Profiles);
+                }
             });
         self.dialog(ctx, s);
         if self.lib != old {
