@@ -18,13 +18,28 @@ enum Dialog {
     Rename,
     Remove,
     Reset,
-    Import,
+    Import(u32),
+    Replace(u8, u32),
 }
+impl Dialog {
+    fn valid(self, s: &Snapshot) -> bool {
+        match self {
+            Self::Import(rev) | Self::Replace(_, rev) => s.live() && s.revision == rev,
+            _ => true,
+        }
+    }
+}
+
+fn needs_replace(s: &Snapshot, slot: u8, draft: model::Settings) -> bool {
+    s.occupied & (1 << slot) != 0 && (slot != s.slot || s.active != Some(draft))
+}
+
 struct Studio {
     setup: setup::Setup,
     link: Link,
     lib: Library,
     tab: usize,
+    target: Option<u8>,
     dialog: Option<Dialog>,
     name: String,
     error: String,
@@ -46,6 +61,7 @@ impl Studio {
             link: device::monitor(),
             lib,
             tab: 0,
+            target: None,
             dialog: None,
             name: String::new(),
             readonly: !error.is_empty(),
@@ -102,6 +118,18 @@ impl Studio {
                                         Color32::from_rgb(44, 56, 78)
                                     },
                                 );
+                            }
+                            resp.widget_info(|| {
+                                WidgetInfo::selected(
+                                    WidgetType::SelectableLabel,
+                                    resp.enabled(),
+                                    on,
+                                    &p.name,
+                                )
+                            });
+                            if resp.has_focus() {
+                                ui.painter()
+                                    .rect_stroke(r, 9, (2., MINT), StrokeKind::Inside);
                             }
                             let c = if on { WHITE } else { FADE };
                             profile_icon(ui.painter(), r.left_center() + vec2(21., 0.), i, c);
@@ -201,9 +229,24 @@ impl Studio {
                 });
             });
     }
+    fn apply(&mut self, slot: u8, revision: u32) {
+        let settings = self.lib.profiles[self.lib.index].settings;
+        let mut l = self.link.lock().unwrap();
+        if l.live()
+            && !l.applying
+            && l.revision == revision
+            && device::compatible(&settings, &l.data, l.turbo_caps)
+        {
+            l.request = Some((settings, slot, revision));
+            l.applying = true;
+            l.message.clear();
+        }
+    }
     fn footer(&mut self, ctx: &Context, s: &Snapshot) {
         let settings = self.lib.profiles[self.lib.index].settings;
-        let active = s.active == Some(settings)
+        let slot = self.target.unwrap_or(s.slot);
+        let active = slot == s.slot
+            && s.active == Some(settings)
             && s.live()
             && s.turbo_state()
                 .is_none_or(|(hz, on)| on && hz == settings.turbo_hz);
@@ -231,11 +274,13 @@ impl Studio {
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let caption = if s.applying {
-                            "Applying…"
+                            "Applying…".to_string()
                         } else if active {
-                            "Applied"
+                            "Applied".to_string()
+                        } else if s.turbo_caps & 4 != 0 {
+                            format!("Apply to slot {}", slot + 1)
                         } else {
-                            "Apply to receiver"
+                            "Apply to receiver".to_string()
                         };
                         if ui
                             .add_enabled(
@@ -248,23 +293,29 @@ impl Studio {
                             )
                             .clicked()
                         {
-                            let mut l = self.link.lock().unwrap();
-                            if l.live() && device::compatible(&settings, &l.data, l.turbo_caps) {
-                                l.request = Some(settings);
-                                l.applying = true;
-                                l.message.clear();
+                            if needs_replace(s, slot, settings) {
+                                self.dialog = Some(Dialog::Replace(slot, s.revision));
+                            } else {
+                                self.apply(slot, s.revision);
                             }
                         }
                         let message = if !self.error.is_empty() {
                             self.error.as_str()
                         } else if !s.error.is_empty() {
                             &s.error
+                        } else if let Some(reason) = settings.problem() {
+                            reason
                         } else if s.live() && !supported {
                             "Update receiver firmware to use these settings."
-                        } else if !s.message.is_empty() && s.message != "Applied and verified" {
-                            &s.message
+                        } else if pending
+                            && !s.message.is_empty()
+                            && s.message != "Applied and verified"
+                        {
+                            "Apply failed. Power off the pad to save the active slot."
                         } else if pending {
                             "Turn off the pad before unplugging to finish saving."
+                        } else if !s.message.is_empty() && s.message != "Applied and verified" {
+                            &s.message
                         } else if s.live() && s.data[4] == 2 {
                             "Receiver storage unavailable. Session only."
                         } else if s.live() && s.data[4] == 3 {
@@ -278,7 +329,7 @@ impl Studio {
                         } else {
                             "Local profile"
                         };
-                        ui.label(txt(message, 13., MUTE));
+                        ui.label(txt(message, 13., MUTE)).on_hover_text(&s.message);
                     });
                 });
             });
@@ -290,12 +341,13 @@ impl Studio {
             Dialog::Rename => "Rename profile",
             Dialog::Remove => "Delete profile?",
             Dialog::Reset => "Reset profile?",
-            Dialog::Import => "Load receiver settings?",
+            Dialog::Import(..) => "Load receiver settings?",
+            Dialog::Replace(..) => "Replace saved receiver slot?",
         };
         let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
         Modal::new(Id::new("profile dialog")).show(ctx,|ui|{
             ui.set_width(340.);ui.heading(title);
-            let mut ok=true;
+            let mut ok=kind.valid(s);
             let mut enter=false;
             if matches!(kind,Dialog::New|Dialog::Rename){
                 if kind==Dialog::New{note(ui,"Starts with a copy of the selected profile.");}
@@ -305,13 +357,19 @@ impl Studio {
                 let name=self.name.trim();
                 ok=!name.is_empty() && !self.lib.profiles.iter().enumerate().any(|(i,p)|(kind==Dialog::New || self.lib.index!=i) && p.name.eq_ignore_ascii_case(name));
                 if !ok && !name.is_empty(){note(ui,"Choose a different name.");}
+            }else if !ok {
+                note(ui,"The receiver changed. Cancel and check the active slot.");
+            }else if let Dialog::Replace(slot,_)=kind {
+                note(ui,&format!("Replace the settings in slot {} and make it active? Your local profiles stay unchanged.",slot+1));
+            }else if matches!(kind,Dialog::Import(_)) && s.turbo_caps&4!=0 {
+                note(ui,&format!("Replace this local profile with the active settings from slot {}?",s.slot+1));
             }else{
-                note(ui,match kind { Dialog::Remove=>"This deletes the local copy. The receiver keeps its current settings.",Dialog::Import=>"Replace this local profile with the receiver’s active settings.",_=>"Restore the starting settings for this profile. Apply separately to change the receiver."});
+                note(ui,match kind { Dialog::Import(..)=>"Replace this local profile with the receiver’s active settings.",Dialog::Remove=>"This deletes the local copy. The receiver keeps its current settings.",_=>"Restore the starting settings for this profile. Apply separately to change the receiver."});
             }
-            if kind==Dialog::Import && !s.live(){ok=false;}
+
             ui.horizontal(|ui|{
                 if ui.button("Cancel").clicked(){close=true;}
-                let verb=match kind{Dialog::Remove=>"Delete",Dialog::Import=>"Load",Dialog::Reset=>"Reset",_=>"Save"};
+                let verb=match kind{Dialog::Replace(..)=>"Replace",Dialog::Remove=>"Delete",Dialog::Import(..)=>"Load",Dialog::Reset=>"Reset",_=>"Save"};
                 if ui.add_enabled(ok,Button::new(txt(verb,14.,WHITE)).fill(BLUE)).clicked() || (ok && enter){
                     let i=self.lib.index;
                     match kind{
@@ -319,7 +377,8 @@ impl Studio {
                         Dialog::Rename=>self.lib.profiles[i].name=self.name.trim().into(),
                         Dialog::Remove=>{self.lib.profiles.remove(i);self.lib.index=0;},
                         Dialog::Reset=>self.lib.profiles[i].settings=Library::default().profiles.get(i).map(|p|p.settings).unwrap_or_default(),
-                        Dialog::Import=>self.lib.profiles[i].settings=s.active.unwrap(),
+                        Dialog::Replace(slot,rev)=>self.apply(slot,rev),
+                        Dialog::Import(..)=>self.lib.profiles[i].settings=s.active.unwrap(),
                     }
                     close=true;
                 }
@@ -343,7 +402,16 @@ impl eframe::App for Studio {
         if self.setup.busy() && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         }
+        if !s.live() || s.turbo_caps & 4 == 0 || self.target == Some(s.slot) {
+            self.target = None;
+        }
+        if matches!(self.dialog, Some(Dialog::Import(_) | Dialog::Replace(..))) && !s.live() {
+            self.dialog = None;
+        }
         self.sidebar(ctx, s);
+        if self.lib.index != old.index || self.tab != 0 || self.setup.visible {
+            views::cancel_calibration(ctx);
+        }
         if self.setup.busy() {
             self.setup.visible = true;
             self.dialog = None;
@@ -365,7 +433,7 @@ impl eframe::App for Studio {
                 ui.horizontal(|ui| {
                     let name = &self.lib.profiles[i].name;
                     ui.allocate_ui_with_layout(
-                        vec2(ui.available_width() - 190., 36.),
+                        vec2(ui.available_width() - if s.live() && s.turbo_caps&4!=0 { 350. } else {190.}, 36.),
                         Layout::left_to_right(Align::Center),
                         |ui| {
                             ui.add(Label::new(txt(name, 28., INK).strong()).truncate())
@@ -381,7 +449,7 @@ impl eframe::App for Studio {
                                 )
                                 .clicked()
                             {
-                                self.dialog = Some(Dialog::Import);
+                                self.dialog = Some(Dialog::Import(s.revision));
                                 ui.close_menu();
                             }
                             if ui
@@ -400,17 +468,33 @@ impl eframe::App for Studio {
                                 ui.close_menu();
                             }
                         });
+                        if s.live() && s.turbo_caps&4!=0 {
+                            let label=|n:u8| {
+                                let state=if s.slot==n {"active"} else if s.occupied&(1<<n)!=0 {"saved"} else {"empty"};
+                                format!("Slot {} · {state}",n+1)
+                            };
+                            ComboBox::from_id_salt("receiver_slot").width(142.)
+                                .selected_text(label(self.target.unwrap_or(s.slot)))
+                                .show_ui(ui,|ui|{
+                                    for n in 0..3 {
+                                        ui.selectable_value(&mut self.target, (n!=s.slot).then_some(n),label(n));
+                                    }
+                                    note(ui,"Apply to save and activate. PS + Left or Right cycles saved slots.");
+                                });
+                        }
                     });
                 });
                 ui.add_space(5.);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 12.;
-                    for (n, item) in ["Sticks", "Triggers", "Motion", "Buttons", "Rumble"]
+                    for (n, item) in ["Sticks", "Triggers", "Motion", "Buttons", "Rumble", "Turbo"]
                         .iter()
                         .enumerate()
                     {
-                        let on = self.tab == n;
                         let (r, resp) = ui.allocate_exact_size(vec2(84., 36.), Sense::click());
+                        let on = self.tab == n;
+                        resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, resp.enabled(), on, *item));
+                        focus_ring(ui,&resp);
                         let c = if on || resp.hovered() { BLUE } else { MUTE };
                         ui.painter().text(
                             r.center() - vec2(0., 3.),
@@ -474,4 +558,32 @@ fn main() -> eframe::Result {
         opts,
         Box::new(|cc| Ok(Box::new(Studio::new(&cc.egui_ctx)))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn shortcut_cannot_redirect_an_edit_or_an_import() {
+        let p = model::Settings::default();
+        let mut s = Snapshot {
+            active: Some(p),
+            occupied: 3,
+            ..Default::default()
+        };
+        s.data[1] = 1;
+        let import = Dialog::Import(s.revision);
+        let replace = Dialog::Replace(1, s.revision);
+        assert!(import.valid(&s) && replace.valid(&s));
+        assert!(!needs_replace(&s, 0, p));
+        assert!(!needs_replace(&s, 2, p));
+        assert!(needs_replace(&s, 1, p));
+        s.revision += 1;
+        s.slot = 1;
+        s.active.as_mut().unwrap().extra.notify = true;
+        assert!(needs_replace(&s, s.slot, p));
+        assert!(!replace.valid(&s) && !import.valid(&s));
+        s.data[1] = 0;
+        assert!(!Dialog::Import(s.revision).valid(&s));
+    }
 }

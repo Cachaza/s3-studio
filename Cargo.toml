@@ -1,6 +1,6 @@
 [package]
 name = "s3-studio"
-version = "0.2.6"
+version = "0.3.0-dev"
 license = "AGPL-3.0-or-later"
 edition = "2021"
 

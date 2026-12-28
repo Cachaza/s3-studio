@@ -27,6 +27,8 @@ impl TurboButton {
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Settings {
+    #[serde(default)]
+    pub extra: Extra,
     pub dead: [u8; 2],
     pub anti: [u8; 2],
     pub curve: [u8; 2],
@@ -54,6 +56,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            extra: Extra::default(),
             dead: [0; 2],
             anti: [0; 2],
             curve: [0; 2],
@@ -73,7 +76,109 @@ impl Default for Settings {
         }
     }
 }
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct Extra {
+    pub toggles: u16,
+    pub shift: u8,
+    pub layer: [u8; 16],
+    pub stage: [u8; 2],
+    pub action: [u8; 2],
+    pub reset: [u8; 2],
+    pub center: [u8; 4],
+    pub low: [u8; 4],
+    pub high: [u8; 4],
+    pub notify: bool,
+}
+impl Default for Extra {
+    fn default() -> Self {
+        Self {
+            toggles: 0,
+            shift: 16,
+            layer: std::array::from_fn(|i| i as u8),
+            stage: [0; 2],
+            action: [0; 2],
+            reset: [0; 2],
+            center: [128; 4],
+            low: [0; 4],
+            high: [255; 4],
+            notify: false,
+        }
+    }
+}
+impl Extra {
+    pub fn packet(&self) -> [u8; 38] {
+        let mut b = [0; 38];
+        b[..2].copy_from_slice(&self.toggles.to_le_bytes());
+        b[2] = self.shift;
+        b[3..19].copy_from_slice(&self.layer);
+        b[19..21].copy_from_slice(&self.stage);
+        b[21..23].copy_from_slice(&self.action);
+        b[23..25].copy_from_slice(&self.reset);
+        b[25..29].copy_from_slice(&self.center);
+        b[29..33].copy_from_slice(&self.low);
+        b[33..37].copy_from_slice(&self.high);
+        b[37] = self.notify.into();
+        b
+    }
+    pub fn decode(b: &[u8; 38]) -> Option<Self> {
+        if b[37] > 1 {
+            return None;
+        }
+        Some(Self {
+            toggles: u16::from_le_bytes([b[0], b[1]]),
+            shift: b[2],
+            layer: b[3..19].try_into().ok()?,
+            stage: b[19..21].try_into().ok()?,
+            action: b[21..23].try_into().ok()?,
+            reset: b[23..25].try_into().ok()?,
+            center: b[25..29].try_into().ok()?,
+            low: b[29..33].try_into().ok()?,
+            high: b[33..37].try_into().ok()?,
+            notify: b[37] != 0,
+        })
+    }
+}
+
 impl Settings {
+    pub fn problem(&self) -> Option<&'static str> {
+        let e = &self.extra;
+        let allowed = if self.turbo_hz > 0 && self.turbo_button == TurboButton::R1 {
+            0x0f1f_u16
+        } else {
+            0x0f3f
+        };
+        if e.toggles & !allowed != 0 {
+            return Some("Remove Turbo or unavailable buttons from toggles.");
+        }
+        if e.shift != 16 && (e.shift >= 12 || ((allowed & !e.toggles) & (1 << e.shift)) == 0) {
+            return Some("Choose a free button for Shift.");
+        }
+        if e.layer.iter().any(|&v| v > 16) {
+            return Some("Choose a valid Shift destination.");
+        }
+        for i in 0..2 {
+            if e.stage[i] > 100
+                || e.action[i] >= 16
+                || (e.stage[i] != 0 && e.stage[i] <= self.hair[i])
+            {
+                return Some("Set the second stage above the first threshold.");
+            }
+            if e.reset[i] > 100 || (e.reset[i] != 0 && self.hair[i] == 0) {
+                return Some("Set a hair trigger threshold before enabling reset.");
+            }
+        }
+        if self.turbo_hz != 0
+            && self.turbo_button == TurboButton::R2
+            && (e.reset[1] != 0 || e.stage[1] != 0)
+        {
+            return Some("Turn off R2 stages and reset before using R2 Turbo.");
+        }
+        if (0..4).any(|i| e.low[i] >= e.center[i] || e.center[i] >= e.high[i]) {
+            return Some("Recalibrate the sticks or reset calibration.");
+        }
+        None
+    }
     pub fn packet(&self) -> [u8; 32] {
         let mut b = [0; 32];
         b[..14].copy_from_slice(&[
@@ -134,6 +239,7 @@ impl Settings {
             return None;
         }
         Some(Self {
+            extra: Extra::default(),
             dead: [b[1], b[2]],
             anti: [b[3], b[4]],
             curve: [b[5], b[6]],
@@ -206,12 +312,21 @@ impl Default for Library {
 impl Library {
     pub fn path() -> Result<PathBuf, String> {
         ProjectDirs::from("org", "S3Bridge", "S3 Studio")
-            .map(|p| p.config_dir().join("profiles.json"))
+            .map(|p| p.config_dir().join("profiles-v3.json"))
             .ok_or("Cannot find profile directory".into())
     }
     pub fn load() -> Result<Self, String> {
-        let path = Self::path()?;
-        let data = match std::fs::read(path) {
+        Self::load_from(&Self::path()?)
+    }
+    fn load_from(path: &std::path::Path) -> Result<Self, String> {
+        // Keep v0.2 Studio from stripping extended fields when it saves.
+        let data = match std::fs::read(path).or_else(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                std::fs::read(path.with_file_name("profiles.json"))
+            } else {
+                Err(e)
+            }
+        }) {
             Ok(d) => d,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(e) => return Err(e.to_string()),
@@ -241,9 +356,24 @@ impl Library {
 mod tests {
     use super::*;
     #[test]
+    fn legacy_library_is_a_fallback_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profiles-v3.json");
+        let old = dir.path().join("profiles.json");
+        let mut lib = Library::default();
+        std::fs::write(&old, serde_json::to_vec(&lib).unwrap()).unwrap();
+        assert_eq!(Library::load_from(&path).unwrap(), lib);
+        lib.profiles[0].settings.extra.notify = true;
+        std::fs::write(&path, serde_json::to_vec(&lib).unwrap()).unwrap();
+        assert_eq!(Library::load_from(&path).unwrap(), lib);
+        std::fs::write(&path, b"{").unwrap();
+        assert!(Library::load_from(&path).is_err());
+    }
+    #[test]
     fn r1_repeat_round_trip_and_legacy_settings() {
         let mut old = serde_json::to_value(Settings::default()).unwrap();
         for key in [
+            "extra",
             "r1_hz",
             "turbo_button",
             "vary_timing",

@@ -1,5 +1,7 @@
 # S3 Studio • Set up your ESP32-S3 wireless gamepad receiver
 
+> **v0.3.0 development branch.** Try three onboard profiles, button toggles, Shift mappings, two-stage triggers, quick reset, stick calibration and rumble notifications. [See the controls and setup notes](https://github.com/Cachaza/s3-studio/blob/develop/v0.3.0/docs/profiles.md). These changes still need hardware testing. The downloads below are for the latest public release.
+
 **Turn one ESP32-S3 into a USB receiver for your DualShock 3.** S3 Studio installs the firmware and pairs the controller. After that, plug in the receiver and press **PS** to play. Studio can stay closed.
 
 [**Download for Mac, Windows or Linux**](https://github.com/Cachaza/s3-studio/releases/latest) · [Setup and recovery](docs/setup.md) · [Receiver firmware](https://github.com/Cachaza/esp32-s3-ds3-bridge)
@@ -52,7 +54,7 @@ Choose **New profile** to copy a preset and make it your own. Remap buttons, tun
 
 If a stick drifts, open **Sticks** and let go. The ring shows the physical position. The blue dot shows what the game receives. Adjust the deadzone a little, choose **Apply to receiver** and check again.
 
-For optional Turbo, open **Buttons → Trigger button** and choose **R1** or **R2** with Studio and firmware v0.2.5 or later. It’s off by default. The [profile guide](docs/profiles.md) covers shortcuts, burst mode, the Mac overlay, gyro aiming and rumble.
+For optional Turbo, open **Turbo → Trigger button** (under **Buttons** in v0.2.x) and choose **R1** or **R2** with Studio and firmware v0.2.5 or later. It’s off by default. The [profile guide](docs/profiles.md) covers shortcuts, burst mode, the Mac overlay, gyro aiming and rumble.
 
 ## How it works
 

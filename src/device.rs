@@ -1,21 +1,29 @@
-use crate::model::{Settings, TurboButton};
+use crate::model::{Extra, Settings, TurboButton};
 use hidapi::{HidApi, HidDevice};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Default)]
 pub struct Snapshot {
+    pub slot: u8,
+    pub occupied: u8,
+    pub shifted: bool,
+    pub latched: u16,
     pub active: Option<Settings>,
     pub turbo_caps: u8,
     pub data: [u8; 32],
     pub error: String,
     pub applying: bool,
     pub message: String,
-    pub request: Option<Settings>,
+    pub revision: u32,
+    pub request: Option<(Settings, u8, u32)>,
     pub delivery_request: Option<u8>,
     pub delivery_result: String,
 }
 pub fn compatible(settings: &Settings, data: &[u8; 32], turbo_caps: u8) -> bool {
+    if settings.problem().is_some() || (settings.extra != Extra::default() && turbo_caps & 4 == 0) {
+        return false;
+    }
     if settings.turbo_button == TurboButton::R2 && turbo_caps & 1 == 0 {
         return false;
     }
@@ -67,6 +75,74 @@ fn read(d: &HidDevice, id: u8) -> Result<[u8; 32], String> {
     }
     Ok(b[1..33].try_into().unwrap())
 }
+const BASE: u8 = 0xda;
+const EXTRA: u8 = 0xdb;
+type Page = [u8; 60];
+
+fn read_page(d: &HidDevice, id: u8) -> Result<Page, String> {
+    let mut b = [0; 61];
+    b[0] = id;
+    let n = d.get_feature_report(&mut b).map_err(|e| e.to_string())?;
+    if n != 61 || b[0] != id || b[1] != 1 {
+        return Err("Incomplete receiver slot report".into());
+    }
+    Ok(b[1..].try_into().unwrap())
+}
+
+fn revision(b: &Page) -> u32 {
+    u32::from_le_bytes(b[6..10].try_into().unwrap())
+}
+
+fn decode_slot(a: &Page, b: &Page) -> Option<Settings> {
+    if a[0] != 1
+        || a[1] >= 3
+        || a[2] >= 8
+        || a[2] & (1 << a[1]) == 0
+        || a[..3] != b[..3]
+        || revision(a) != revision(b)
+    {
+        return None;
+    }
+    let mut p = Settings::decode(a[10..42].try_into().ok()?)?;
+    p.extra = Extra::decode(b[10..48].try_into().ok()?)?;
+    p.problem().is_none().then_some(p)
+}
+
+fn pages(p: Settings, slot: u8, rev: u32) -> [[u8; 61]; 2] {
+    let mut a = [0; 61];
+    a[..3].copy_from_slice(&[BASE, 1, slot]);
+    a[7..11].copy_from_slice(&rev.to_le_bytes());
+    let mut b = a;
+    b[0] = EXTRA;
+    a[11..43].copy_from_slice(&p.packet());
+    b[11..49].copy_from_slice(&p.extra.packet());
+    // Distinguish interleaved writes from two editors on the same revision.
+    let mut check = crc32fast::Hasher::new();
+    check.update(&a[11..43]);
+    check.update(&b[11..49]);
+    let token = check.finalize().to_le_bytes();
+    a[3..7].copy_from_slice(&token);
+    b[3..7].copy_from_slice(&token);
+    [a, b]
+}
+
+fn write_slot(d: &HidDevice, p: Settings, slot: u8, rev: u32) -> Result<(), String> {
+    if slot >= 3 {
+        return Err("Choose receiver slot 1, 2 or 3.".into());
+    }
+    for page in pages(p, slot, rev) {
+        d.send_feature_report(&page).map_err(|e| e.to_string())?;
+    }
+    let a = read_page(d, BASE)?;
+    if a[1] != slot
+        || revision(&a) != rev.wrapping_add(1)
+        || decode_slot(&a, &read_page(d, EXTRA)?) != Some(p)
+    {
+        return Err("Slot changed or write rejected. Check the active slot and try again.".into());
+    }
+    Ok(())
+}
+
 fn current(d: &HidDevice) -> Result<Settings, String> {
     Settings::decode(read(d, 0xd3)?).ok_or("Incompatible settings".into())
 }
@@ -113,6 +189,7 @@ fn set_delivery(d: &HidDevice, mode: u8) -> Result<(), String> {
 fn session(link: &Link) -> Result<(), String> {
     let Some(d) = open()? else { return Ok(()) };
     let mut active = current(&d)?;
+    let mut last_revision = None;
     // D9 GET previously returned zero padding. Probe once per connection.
     let turbo_caps = read(&d, 0xd9).map_or(0, |b| b[2]);
     let mut check = Instant::now();
@@ -132,27 +209,52 @@ fn session(link: &Link) -> Result<(), String> {
             link.lock().unwrap().delivery_result = result.err().unwrap_or_default();
         }
         let request = link.lock().unwrap().request.take();
-        if let Some(p) = request {
+        if let Some((p, slot, rev)) = request {
             let result = if !compatible(&p, &data, turbo_caps) {
                 Err("Update receiver firmware to use these settings.".into())
             } else if data[1] == 1 {
-                write(&d, p)
+                if turbo_caps & 4 != 0 {
+                    write_slot(&d, p, slot, rev)
+                } else {
+                    write(&d, p)
+                }
             } else {
                 Err("Controller disconnected".into())
             };
-            active = current(&d)?;
+            if turbo_caps & 4 == 0 {
+                active = current(&d)?;
+            }
             let mut s = link.lock().unwrap();
             s.applying = false;
             s.message = match result {
                 Ok(()) => "Applied and verified".into(),
                 Err(e) => e,
             };
-        } else if check.elapsed() >= Duration::from_secs(1) {
+        } else if turbo_caps & 4 == 0 && check.elapsed() >= Duration::from_secs(1) {
             active = current(&d)?;
             check = Instant::now();
         }
+        let mut info = [0; 60];
+        if turbo_caps & 4 != 0 {
+            info = read_page(&d, BASE)?;
+            if last_revision != Some(revision(&info)) {
+                let extra = read_page(&d, EXTRA)?;
+                // PS + Left/Right between reads. Never display a mixed profile.
+                if revision(&info) != revision(&extra) {
+                    continue;
+                }
+                active = decode_slot(&info, &extra).ok_or("Unsupported receiver slot format")?;
+                last_revision = Some(revision(&info));
+                data = read(&d, 0xd4)?;
+            }
+        }
         {
             let mut s = link.lock().unwrap();
+            s.slot = info[1];
+            s.occupied = info[2];
+            s.shifted = info[3] != 0;
+            s.latched = u16::from_le_bytes([info[4], info[5]]);
+            s.revision = revision(&info);
             s.active = Some(active);
             s.turbo_caps = turbo_caps;
             s.data = data;
@@ -182,6 +284,34 @@ pub fn monitor() -> Link {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn slots_are_atomic_and_legacy_receivers_reject_extended_edits() {
+        let mut p = Settings::default();
+        p.extra.notify = true;
+        p.extra.toggles = 0x401;
+        p.extra.center[2] = 125;
+        let [a, b] = pages(p, 2, 1234);
+        assert_eq!([a[0], b[0]], [BASE, EXTRA]);
+        assert_eq!(a[1..11], b[1..11]);
+        let mut base: Page = a[1..].try_into().unwrap();
+        let mut extra: Page = b[1..].try_into().unwrap();
+        base[2] = 5;
+        extra[2] = 5;
+        assert_eq!(revision(&base), 1234);
+        assert_eq!(decode_slot(&base, &extra), Some(p));
+        extra[6] ^= 1;
+        assert_eq!(decode_slot(&base, &extra), None);
+        extra[6] ^= 1;
+        extra[1] = 0;
+        assert_eq!(decode_slot(&base, &extra), None);
+        extra[1] = 2;
+        extra[47] = 2;
+        assert_eq!(decode_slot(&base, &extra), None);
+        assert!(!compatible(&p, &[0; 32], 3));
+        assert!(compatible(&p, &[0; 32], 7));
+        p.extra.shift = 10;
+        assert!(!compatible(&p, &[0; 32], 7));
+    }
     #[test]
     fn live_shortcut_state_is_separate_from_saved_rate() {
         let mut s = Snapshot {

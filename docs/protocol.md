@@ -18,3 +18,28 @@ D4 is read-only. Bytes 0–4 are version, input freshness, raw battery, gyro cal
 D9 reads and writes delivery mode. Byte 0 is version 1 and byte 1 is 1 or 2. On GET, byte 2 bit 0 advertises R2 selection in firmware v0.2.5 or newer. Bit 1 advertises variable timing in v0.2.6 or newer. Receivers before v0.2.5 return zero or lack D9. On SET, bytes 2 onward must be zero. Studio requires a live D4 with a supported mode and verifies each write via D4. The receiver saves mode separately from D3, after the radio session ends.
 
 Status polling follows the measured 22 ms wireless interval. The UI repaints at about 30 Hz when connected and checks for devices twice a second while idle. Settings are reread every second so external changes are visible. A 300 ms debounce coalesces local file writes during editing. These UI intervals are estimates independent of the receiver's game input loop.
+
+## Onboard profiles in v0.3.0 development builds
+
+D9 GET byte 2 bit 2 advertises DA and DB. Never send these writes without that bit. A receiver with this capability still reads D3 as the active base profile. It accepts a legacy D3 write only if the active extension is at its defaults.
+
+DA and DB each carry 60 bytes plus report ID, within the existing maximum feature size. Byte 0 is 1. Byte 1 is the zero-based slot (0–2). Bytes 6–9 are the little-endian settings revision. Unused payload bytes must be zero.
+
+* GET DA or DB reads the active slot. Byte 2 is the occupied slot bitmask, byte 3 shows whether Shift is held, and bytes 4–5 contain the physical toggle latches. Read DA alongside D4 and fetch DB on revision changes. Discard a pair if the revision or slot changed during the reads.
+* SET DA stages the base. SET DB completes the edit and activates the destination. Both headers must match, with the current revision and the same four-byte transaction tag in bytes 2–5. Studio uses CRC32 over the base followed by the extension to distinguish concurrent edits. The receiver compares tags for equality. It validates both payloads before activating either. A slot change or mismatched second write discards the staged edit. Read both pages back to verify.
+* DA bytes 10–41 contain the original 32-byte D3 payload. DB carries the following extension. Percentages use integer steps.
+
+| DB bytes | Meaning |
+| --- | --- |
+| 10–11 | Toggle source mask, limited to bits 0–5 and 8–11 |
+| 12 | Shift source, same allowed buttons or 16 for off |
+| 13–28 | Shift destinations, same order as the base map |
+| 29–30 | L2 and R2 second-stage percentages, zero for off |
+| 31–32 | Additional output destinations, 0–15 |
+| 33–34 | L2 and R2 reset distances, zero for off |
+| 35–38, 39–42, 43–46 | Center, minimum and maximum for LX, LY, RX, RY |
+| 47 | Shortcut rumble, 0 or 1 |
+
+A toggle cannot be the Shift source. R1 Turbo reserves R1. R2 Turbo excludes both R2 trigger options. Second stages must exceed the corresponding hair threshold. Quick reset requires a nonzero threshold. Every center must fall strictly inside its axis range.
+
+The receiver stores all three slots and the active index in one NVS blob on disconnect. An existing v0.2 profile becomes slot 1 on first load. The old record is retained for rollback. Downgrading restores the old record and ignores subsequent slot edits. On upgrading again, a saved bank takes precedence over that legacy record.

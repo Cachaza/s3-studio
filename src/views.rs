@@ -1,5 +1,12 @@
 use crate::{device::Snapshot, model::*, pad};
 use eframe::egui::*;
+use std::ops::RangeInclusive;
+
+#[path = "calibrate.rs"]
+mod calibrate;
+pub use calibrate::cancel_calibration;
+#[path = "trigger.rs"]
+mod trigger;
 
 pub const INK: Color32 = Color32::from_rgb(25, 34, 52);
 pub const BLUE: Color32 = Color32::from_rgb(42, 91, 224);
@@ -119,12 +126,24 @@ pub fn profile_icon(p: &Painter, c: Pos2, i: usize, color: Color32) {
 }
 
 pub fn percent(ui: &mut Ui, name: &str, value: &mut u8, max: u8, tip: &str) {
-    ui.horizontal(|ui| {
-        ui.label(name).on_hover_text(tip);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add(DragValue::new(value).suffix("%").range(0..=max).speed(0.5));
-        });
-    });
+    percent_in(ui, name, value, 0..=max, tip);
+}
+fn percent_in(ui: &mut Ui, name: &str, value: &mut u8, range: RangeInclusive<u8>, tip: &str) {
+    let label = ui
+        .horizontal(|ui| {
+            let label = ui.label(name).on_hover_text(tip).id;
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add(
+                    DragValue::new(value)
+                        .suffix("%")
+                        .range(range.clone())
+                        .speed(0.5),
+                )
+                .labelled_by(label);
+            });
+            label
+        })
+        .inner;
     ui.spacing_mut().slider_width = ui.available_width();
     ui.scope(|ui| {
         // The handle scales with row height. 22 keeps it a clear, modest target.
@@ -132,12 +151,54 @@ pub fn percent(ui: &mut Ui, name: &str, value: &mut u8, max: u8, tip: &str) {
         ui.style_mut().visuals.widgets.inactive.bg_fill = LINE;
         ui.style_mut().visuals.widgets.inactive.fg_stroke = Stroke::new(1_f32, BLUE);
         ui.add(
-            Slider::new(value, 0..=max)
+            Slider::new(value, range)
                 .show_value(false)
                 .trailing_fill(true),
         )
+        .labelled_by(label)
         .on_hover_text(tip);
     });
+}
+/// Buttons with their own stroke hide egui's keyboard focus, so draw it here.
+pub fn focus_ring(ui: &Ui, resp: &Response) {
+    if resp.has_focus() {
+        ui.painter()
+            .rect_stroke(resp.rect, 7, Stroke::new(2_f32, INK), StrokeKind::Outside);
+    }
+}
+/// A menu of game buttons on the right of a labelled row.
+fn destination(
+    ui: &mut Ui,
+    salt: impl std::hash::Hash,
+    name: &str,
+    value: &mut u8,
+    disabled: bool,
+) {
+    ui.horizontal(|ui| {
+        let label = ui.label(name).id;
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            outputs(ui, salt, label, value, disabled);
+        });
+    });
+}
+fn outputs(ui: &mut Ui, salt: impl std::hash::Hash, label: Id, value: &mut u8, disabled: bool) {
+    let count = BUTTONS.len() - usize::from(!disabled);
+    ComboBox::from_id_salt(salt)
+        .width(118.)
+        .selected_text(BUTTONS[usize::from(*value).min(16)])
+        .show_ui(ui, |ui| {
+            for (n, &name) in BUTTONS[..count].iter().enumerate() {
+                ui.selectable_value(value, n as u8, name);
+            }
+        })
+        .response
+        .labelled_by(label);
+}
+/// Extra options need a receiver that reports the v0.3 capability.
+fn needs_update(ui: &mut Ui, s: &Snapshot) {
+    if s.live() && s.turbo_caps & 4 == 0 {
+        note(ui, "Requires receiver firmware v0.3 or later.");
+    }
 }
 fn choices(ui: &mut Ui, label_text: &str, value: &mut u8, options: &[&str]) {
     ui.label(label_text);
@@ -150,7 +211,13 @@ fn choices(ui: &mut Ui, label_text: &str, value: &mut u8, options: &[&str]) {
                 .fill(if on { SKY } else { BG })
                 .stroke(Stroke::new(1_f32, if on { BLUE } else { LINE }))
                 .corner_radius(7);
-            if ui.add_sized([width, 34.], b).clicked() {
+            let resp = ui.add_sized([width, 34.], b);
+            focus_ring(ui, &resp);
+            resp.widget_info(|| {
+                let info = format!("{label_text}: {name}");
+                WidgetInfo::selected(WidgetType::RadioButton, ui.is_enabled(), on, info)
+            });
+            if resp.clicked() {
                 *value = i as u8
             }
         }
@@ -243,6 +310,7 @@ fn pair(ui: &mut Ui, mut add: impl FnMut(usize, &mut Ui)) {
     }
 }
 fn sticks(ui: &mut Ui, p: &mut Settings, s: &Snapshot) {
+    calibrate::show(ui, p, s);
     pair(ui, |i, ui| {
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -289,48 +357,7 @@ fn triggers(ui: &mut Ui, p: &mut Settings, s: &Snapshot) {
                     "R2   ·   Right trigger"
                 },
             );
-            for (name, offset) in [("Physical travel", 9), ("Applied output", 18)] {
-                let v = s.data[offset + i] as f32 / 255.;
-                ui.horizontal(|ui| {
-                    ui.label(name);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        note(
-                            ui,
-                            &if s.live() {
-                                format!("{:.0}%", 100. * v)
-                            } else {
-                                "—".into()
-                            },
-                        );
-                    });
-                });
-                let (r, _) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 10.), Sense::hover());
-                ui.painter().rect_filled(r, 5, LINE);
-                if v > 0. {
-                    ui.painter().rect_filled(
-                        Rect::from_min_size(r.min, vec2(r.width() * v, r.height())),
-                        5,
-                        BLUE,
-                    );
-                }
-            }
-            ui.add_space(12.);
-            percent(
-                ui,
-                "Hair-trigger threshold",
-                &mut p.hair[i],
-                100,
-                "0% keeps full analog travel.",
-            );
-            note(
-                ui,
-                if p.hair[i] == 0 {
-                    "Analog travel is preserved."
-                } else {
-                    "Full press at the threshold. Released below it."
-                },
-            );
+            trigger::show(ui, p, s, i);
         });
     });
     note(
@@ -353,7 +380,7 @@ fn motion(ui: &mut Ui, p: &mut Settings, s: &Snapshot) {
         else{ui.label(format!("Yaw rate   {yaw:+.1}°/s")); }
     });
 }
-fn rumble(ui: &mut Ui, p: &mut Settings) {
+fn rumble(ui: &mut Ui, p: &mut Settings, s: &Snapshot) {
     card().show(ui, |ui| {
         ui.set_width(ui.available_width());
         title(ui, "Rumble strength");
@@ -374,9 +401,136 @@ fn rumble(ui: &mut Ui, p: &mut Settings) {
         ui.separator();
         choices(ui, "Adaptive rumble", &mut p.adaptive, &["Off","Hold L1","Hold L2"]);
         note(ui,"Choose your physical aim button. Holding it halves the large motor and mutes the small one.");
+        ui.separator();
+        title(ui, "Notifications");
+        ui.checkbox(&mut p.extra.notify, "Rumble when I switch profiles or Turbo");
+        note(ui, "A short pulse confirms controller shortcuts without looking away.");
+        if p.extra.notify {
+            needs_update(ui, s);
+        }
     });
 }
-fn buttons(ui: &mut Ui, p: &mut Settings, s: &Snapshot) {
+/// Why Turbo cannot run on this trigger, given the profile's other options.
+fn turbo_conflict(p: &Settings, button: TurboButton) -> Option<&'static str> {
+    match button {
+        TurboButton::R1 if p.extra.toggles & R1 != 0 => {
+            Some("R1 is a toggle. Set it back to Hold to use Turbo on R1.")
+        }
+        TurboButton::R1 if p.extra.shift == 5 => {
+            Some("R1 is the Shift button. Choose another one to use Turbo on R1.")
+        }
+        TurboButton::R2 if p.extra.stage[1] != 0 || p.extra.reset[1] != 0 => {
+            Some("Turn off the R2 full-press action and quick reset to use Turbo on R2.")
+        }
+        _ => None,
+    }
+}
+const R1: u16 = 1 << 5;
+/// Triggers and the D-pad cannot be toggles or Shift.
+fn latchable(i: usize) -> bool {
+    i < 12 && !matches!(i, 6 | 7)
+}
+/// Why a button cannot take on a held role, or None if it is free.
+fn role_conflict(p: &Settings, i: usize) -> Option<&'static str> {
+    if i == 5 && p.turbo_hz != 0 && p.turbo_button == TurboButton::R1 {
+        Some("R1 uses Turbo")
+    } else if usize::from(p.extra.shift) == i {
+        Some("This is the Shift button")
+    } else if p.extra.toggles & (1 << i) != 0 {
+        Some("This is a toggle")
+    } else {
+        None
+    }
+}
+fn shift(ui: &mut Ui, p: &mut Settings, s: &Snapshot) -> bool {
+    let id = Id::new("shift layer view");
+    let mut view: u8 = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    card().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            title(ui, "Shift layer");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let old = p.extra.shift;
+                let text = if old < 16 {
+                    format!("Hold {}", BUTTONS[usize::from(old)])
+                } else {
+                    "Off".into()
+                };
+                ComboBox::from_id_salt("shift")
+                    .width(118.)
+                    .selected_text(text)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut p.extra.shift, 16, "Off");
+                        for i in (0..12).filter(|&i| latchable(i)) {
+                            let busy = role_conflict(p, i).filter(|_| usize::from(old) != i);
+                            ui.add_enabled_ui(busy.is_none(), |ui| {
+                                let resp =
+                                    ui.selectable_value(&mut p.extra.shift, i as u8, BUTTONS[i]);
+                                if let Some(why) = busy {
+                                    resp.on_disabled_hover_text(why);
+                                }
+                            });
+                        }
+                    });
+                if old == 16 && p.extra.shift < 16 {
+                    p.extra.layer = p.map;
+                } else if old < 16 && p.extra.shift == 16 {
+                    // An unused layer must not make the profile need new firmware.
+                    p.extra.layer = Extra::default().layer;
+                }
+            });
+        });
+        if p.extra.shift >= 16 {
+            view = 0;
+            note(ui, "Hold one button to give the others a second job.");
+            return;
+        }
+        needs_update(ui, s);
+        choices(ui, "Edit mapping", &mut view, &["Base", "Shift"]);
+        if view == 1 {
+            note(ui, "Used while you hold the Shift button.");
+            if ui
+                .add_enabled(p.extra.layer != p.map, Button::new("Copy base mapping"))
+                .clicked()
+            {
+                p.extra.layer = p.map;
+            }
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(id, view));
+    view == 1
+}
+/// Switches one button between Hold and Toggle.
+fn latch(ui: &mut Ui, p: &mut Settings, i: usize, latched: bool) {
+    let bit = 1 << i;
+    let on = p.extra.toggles & bit != 0;
+    let busy = role_conflict(p, i).filter(|_| !on);
+    let (text, fill, color) = match (on, latched) {
+        (_, true) => ("Latched", BLUE, WHITE),
+        (true, _) => ("Toggle", SKY, BLUE),
+        _ => ("Hold", BG, MUTE),
+    };
+    let b = Button::new(txt(text, 12., color))
+        .fill(fill)
+        .stroke(Stroke::new(1_f32, if on { BLUE } else { LINE }))
+        .corner_radius(7)
+        .min_size(vec2(64., 28.));
+    let resp = ui.add_enabled(busy.is_none(), b);
+    focus_ring(ui, &resp);
+    resp.widget_info(|| {
+        let info = format!("Toggle {}", BUTTONS[i]);
+        WidgetInfo::selected(WidgetType::Checkbox, busy.is_none(), on, info)
+    });
+    if resp.clicked() {
+        p.extra.toggles ^= bit;
+    }
+    let resp =
+        resp.on_hover_text("Hold works normally. Toggle stays pressed until the next press.");
+    if let Some(why) = busy {
+        resp.on_disabled_hover_text(why);
+    }
+}
+fn turbo(ui: &mut Ui, p: &mut Settings, s: &Snapshot) {
     card().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
@@ -397,8 +551,11 @@ fn buttons(ui: &mut Ui, p: &mut Settings, s: &Snapshot) {
                     .selected_text(rate(p.turbo_hz))
                     .show_ui(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 0.;
+                        let free = turbo_conflict(p, p.turbo_button).is_none();
                         for hz in TURBO_RATES {
-                            ui.selectable_value(&mut p.turbo_hz, hz, rate(hz));
+                            ui.add_enabled_ui(hz == 0 || free, |ui| {
+                                ui.selectable_value(&mut p.turbo_hz, hz, rate(hz));
+                            });
                         }
                     });
             });
@@ -411,11 +568,20 @@ fn buttons(ui: &mut Ui, p: &mut Settings, s: &Snapshot) {
                     .selected_text(p.turbo_button.label())
                     .show_ui(ui,|ui|{
                         for button in [TurboButton::R1,TurboButton::R2] {
-                            ui.selectable_value(&mut p.turbo_button,button,button.label());
+                            let conflict = turbo_conflict(p, button).filter(|_| p.turbo_hz != 0);
+                            ui.add_enabled_ui(conflict.is_none(), |ui| {
+                                let resp = ui.selectable_value(&mut p.turbo_button, button, button.label());
+                                if let Some(why) = conflict {
+                                    resp.on_disabled_hover_text(why);
+                                }
+                            });
                         }
                     });
             });
         });
+        if let Some(why) = turbo_conflict(p, p.turbo_button) {
+            note(ui, why);
+        }
         if p.turbo_button==TurboButton::R2 {
             if s.live() && s.turbo_caps & 1 == 0 {
                 note(ui,"R2 requires receiver firmware v0.2.5 or later.");
@@ -468,9 +634,15 @@ fn buttons(ui: &mut Ui, p: &mut Settings, s: &Snapshot) {
             );
         }
     });
+}
+fn buttons(ui: &mut Ui, p: &mut Settings, s: &Snapshot) {
+    let shifted = shift(ui, p, s);
+    if p.extra.toggles != 0 {
+        needs_update(ui, s);
+    }
     note(
         ui,
-        "Choose what each button sends. PS stays available for power and pairing.",
+        "Click Hold to make a button stay pressed until you tap it again.",
     );
     pair(ui, |col, ui| {
         card().show(ui, |ui| {
@@ -484,16 +656,25 @@ fn buttons(ui: &mut Ui, p: &mut Settings, s: &Snapshot) {
                 let i = col * 8 + j;
                 let down = s.live() && ((keys & 4095) | (hat << 12)) & (1 << i) != 0;
                 ui.horizontal(|ui| {
-                    ui.label(txt(name, 15., if down { BLUE } else { INK }));
+                    let label = ui.label(txt(name, 15., if down { BLUE } else { INK })).id;
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ComboBox::from_id_salt(("map", i))
-                            .width(148.)
-                            .selected_text(BUTTONS[p.map[i] as usize])
-                            .show_ui(ui, |ui| {
-                                for (n, &opt) in BUTTONS.iter().enumerate() {
-                                    ui.selectable_value(&mut p.map[i], n as u8, opt);
-                                }
-                            });
+                        if usize::from(p.extra.shift) == i {
+                            note(ui, "Shift button");
+                            return;
+                        }
+                        let base = p.map[i];
+                        let map = if shifted {
+                            &mut p.extra.layer[i]
+                        } else {
+                            &mut p.map[i]
+                        };
+                        let changed = shifted && *map != base;
+                        outputs(ui, ("map", shifted, i), label, map, true);
+                        if changed {
+                            ui.label(txt("Changed", 12., BLUE));
+                        } else if !shifted && latchable(i) {
+                            latch(ui, p, i, s.live() && s.latched & (1 << i) != 0);
+                        }
                     });
                 });
             }
@@ -501,22 +682,28 @@ fn buttons(ui: &mut Ui, p: &mut Settings, s: &Snapshot) {
     });
 }
 pub fn page(ui: &mut Ui, n: usize, p: &mut Settings, s: &Snapshot) {
+    // Imported profiles can hold combinations the controls below prevent.
+    if let Some(problem) = p.problem() {
+        ui.label(txt(problem, 14., INK).strong());
+    }
     match n {
         0 => sticks(ui, p, s),
         1 => triggers(ui, p, s),
         2 => motion(ui, p, s),
         3 => buttons(ui, p, s),
-        _ => rumble(ui, p),
+        4 => rumble(ui, p, s),
+        _ => turbo(ui, p, s),
     }
 }
 
-/// Card padding, header and caption around the drawing, in points.
-const MONITOR_CHROME: f32 = 116.;
-/// Room for a full stick card and its note beneath a stacked monitor.
-const SETTINGS_ROOM: f32 = 490.;
+/// Card padding, header and both captions around the drawing, in points.
+const MONITOR_CHROME: f32 = 146.;
+/// Room for calibration, a full stick card and its note beneath a stacked monitor.
+const SETTINGS_ROOM: f32 = 590.;
 const GAP: f32 = 16.;
 
-/// Shows the receiver's applied report, independent of the draft profile.
+/// Shows physical input over the receiver's applied report, independent of the
+/// draft profile.
 /// The card takes the available width and at most `max_height`.
 pub fn monitor(ui: &mut Ui, s: &Snapshot, max_height: f32) {
     card().show(ui, |ui| {
@@ -540,11 +727,32 @@ pub fn monitor(ui: &mut Ui, s: &Snapshot, max_height: f32) {
         let height = (width * pad::SIZE.y / pad::SIZE.x)
             .min(max_height - MONITOR_CHROME)
             .max(0.);
-        let (r, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+        let (r, resp) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+        resp.widget_info(|| WidgetInfo::labeled(WidgetType::Image, true, pad::describe(s)));
         pad::draw(ui.painter(), r, s);
-        ui.vertical_centered(|ui| {
-            ui.add(Label::new(txt(pad::caption(s), 14., MUTE)).truncate());
-        });
+        if !s.live() {
+            // Reserve the second row so the drawing keeps its size on connect.
+            ui.vertical_centered(|ui| {
+                ui.set_min_height(50.);
+                ui.add(Label::new(txt(pad::caption(s), 14., MUTE)).truncate());
+            });
+            return;
+        }
+        // The captions double as the legend for the drawing's two marks.
+        for (physical, name, text) in [
+            (true, "You press", pad::physical(s)),
+            (false, "Game gets", pad::caption(s)),
+        ] {
+            // Text rows, not controls, so they need no pointer-sized height.
+            ui.spacing_mut().interact_size.y = 20.;
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(18., 18.), Sense::hover());
+                pad::key(ui.painter(), r.center(), physical);
+                ui.label(txt(name, 14., INK).strong());
+                ui.add(Label::new(txt(&text, 14., MUTE)).truncate())
+                    .on_hover_text(&text);
+            });
+        }
     });
 }
 
@@ -600,38 +808,51 @@ mod tests {
         }
         found
     }
-    #[test]
-    fn turbo_and_burst_only_change_the_draft() {
-        let ctx = Context::default();
-        theme(&ctx);
-        let mut p = Settings::default();
-        let mut frame = |events| {
-            ctx.run(
-                RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(812., 460.))),
-                    events,
-                    ..Default::default()
-                },
-                |ctx| {
-                    CentralPanel::default()
-                        .show(ctx, |ui| buttons(ui, &mut p, &Snapshot::default()));
-                },
-            )
-        };
-        for label in ["Off", "8 taps/s", "R1", "R2", "5 taps", "Vary timing"] {
-            frame(vec![]);
-            let pos = frame(vec![])
-                .shapes
-                .iter()
-                .find_map(|s| match &s.shape {
-                    Shape::Text(t) if t.galley.text() == label => {
-                        Some(t.visual_bounding_rect().center())
-                    }
-                    _ => None,
-                })
-                .expect("rate visible");
+    /// Drives one settings tab with real pointer events.
+    struct Bench {
+        ctx: Context,
+        tab: usize,
+        p: Settings,
+        s: Snapshot,
+    }
+    impl Bench {
+        fn new(tab: usize) -> Self {
+            let ctx = Context::default();
+            theme(&ctx);
+            Self {
+                ctx,
+                tab,
+                p: Settings::default(),
+                s: Snapshot::default(),
+            }
+        }
+        fn frame(&mut self, events: Vec<Event>) -> FullOutput {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(812., 460.))),
+                events,
+                ..Default::default()
+            };
+            self.ctx.clone().run(input, |ctx| {
+                CentralPanel::default().show(ctx, |ui| page(ui, self.tab, &mut self.p, &self.s));
+            })
+        }
+        fn find(&mut self, label: &str, nth: usize) -> Option<Pos2> {
+            self.frame(vec![]);
+            let out = self.frame(vec![]);
+            let mut texts = out.shapes.iter().filter_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            });
+            texts.nth(nth)
+        }
+        fn click_nth(&mut self, label: &str, nth: usize) {
+            let pos = self
+                .find(label, nth)
+                .unwrap_or_else(|| panic!("{label} not visible"));
             for pressed in [true, false] {
-                frame(vec![
+                self.frame(vec![
                     Event::PointerMoved(pos),
                     Event::PointerButton {
                         pos,
@@ -642,8 +863,119 @@ mod tests {
                 ]);
             }
         }
+        fn click(&mut self, label: &str) {
+            self.click_nth(label, 0);
+        }
+        fn send(&mut self, count: u32, raw: [u8; 4]) {
+            self.s.active = Some(self.p);
+            self.s.data[1] = 1;
+            self.s.data[5..9].copy_from_slice(&raw);
+            self.s.data[25..29].copy_from_slice(&count.to_le_bytes());
+            self.frame(vec![]);
+        }
+    }
+    #[test]
+    fn toggle_and_shift_cannot_share_a_button() {
+        let mut b = Bench::new(3);
+        b.p.map[1] = 3;
+        b.click("Hold"); // Cross
+        assert_eq!(b.p.extra.toggles, 1);
+        b.click("Off");
+        // The menu's Cross paints after the mapping row and its destination.
+        b.click_nth("Cross", 2);
+        assert_eq!(b.p.extra.shift, 16, "a toggle is not offered as Shift");
+        b.p.extra.toggles = 0;
+        if b.find("Circle", 2).is_none() {
+            b.click("Off");
+        }
+        b.click_nth("Cross", 2);
+        assert_eq!(b.p.extra.shift, 0);
+        assert_eq!(b.p.extra.layer, b.p.map, "starts as a copy of the base");
+        assert_eq!(b.p.problem(), None);
+    }
+    #[test]
+    fn turbo_is_blocked_while_its_trigger_has_another_role() {
+        for setup in [
+            |p: &mut Settings| p.extra.toggles = R1,
+            |p: &mut Settings| p.extra.shift = 5,
+        ] {
+            let mut b = Bench::new(5);
+            setup(&mut b.p);
+            b.click("Off");
+            b.click("8 taps/s");
+            assert_eq!(b.p.turbo_hz, 0);
+            assert_eq!(b.p.problem(), None);
+        }
+    }
+    #[test]
+    fn trigger_options_respect_their_prerequisites() {
+        let mut b = Bench::new(1);
+        b.click("R · Quick reset");
+        assert_eq!(b.p.extra.reset, [0, 0], "needs a threshold");
+        b.click("2 · Full-press action");
+        assert_eq!(b.p.extra.stage, [90, 0]);
+        b.click("2 · Full-press action");
+        b.p.hair[0] = 12;
+        b.click("R · Quick reset");
+        assert_eq!((b.p.extra.stage, b.p.extra.reset), ([0, 0], [10, 0]));
+        assert_eq!(b.p.problem(), None);
+
+        let mut b = Bench::new(1);
+        b.p.turbo_hz = 8;
+        b.p.turbo_button = TurboButton::R2;
+        b.click_nth("2 · Full-press action", 1);
+        assert_eq!(b.p.extra.stage, [0, 0], "R2 Turbo owns the trigger");
+    }
+    #[test]
+    fn notifications_are_opt_in() {
+        let mut b = Bench::new(4);
+        assert!(!b.p.extra.notify);
+        b.click("Rumble when I switch profiles or Turbo");
+        assert!(b.p.extra.notify);
+    }
+    #[test]
+    fn calibration_changes_the_draft_only_after_review() {
+        let mut b = Bench::new(0);
+        b.click("Calibrate");
+        assert!(
+            b.find("Calibration", 0).is_some(),
+            "needs a live controller"
+        );
+        b.send(1, [128; 4]);
+        b.click("Calibrate");
+        let mut n = 1;
+        for _ in 0..45 {
+            n += 1;
+            b.send(n, [130, 125, 128, 128]);
+        }
+        b.click("Finish");
+        assert!(
+            b.find("Finish", 0).is_some(),
+            "cannot finish without a sweep"
+        );
+        for k in 0..96 {
+            n += 1;
+            let v = Vec2::angled(k as f32 / 96. * std::f32::consts::TAU) * 120.;
+            let [x, y] = [v.x, v.y].map(|v| (128. + v) as u8);
+            b.send(n, [x, y, x, y]);
+        }
+        b.click("Finish");
+        assert_eq!(b.p, Settings::default());
+        b.click("Use calibration");
+        assert_eq!(b.p.extra.center, [130, 125, 128, 128]);
+        assert_eq!(b.p.problem(), None);
+        b.click("Clear");
+        assert_eq!(b.p, Settings::default());
+    }
+
+    #[test]
+    fn turbo_and_burst_only_change_the_draft() {
+        let mut b = Bench::new(5);
+        for label in ["Off", "8 taps/s", "R1", "R2", "5 taps", "Vary timing"] {
+            b.click(label);
+        }
         assert_eq!(
-            p,
+            b.p,
             Settings {
                 turbo_hz: 8,
                 turbo_button: TurboButton::R2,
@@ -661,10 +993,12 @@ mod tests {
             ..Snapshot::default()
         };
         live.data[1] = 1;
+        live.turbo_caps = 7;
+        live.latched = 0x0f3f;
         // Workspace sizes for the minimum, default and tall windows, after
         // removing the sidebar, header and footer.
         for size in [vec2(712., 340.), vec2(812., 460.), vec2(712., 1120.)] {
-            for tab in 0..5 {
+            for tab in 0..6 {
                 for s in [&live, &Snapshot::default()] {
                     let (area, used) = lay_out(size, tab, s);
                     assert!(
